@@ -34,6 +34,8 @@ def args(**kw):
 
 
 class FakeApi:
+    base = "https://api.example.org"
+
     def __init__(self):
         self.secrets = set()
         self.posts, self.patches = [], []
@@ -301,3 +303,42 @@ def test_apply_exits_nonzero_when_a_route_is_refused(tmp_path, monkeypatch):
     code = m.main(["--route", "R001", "--apply", "--plan", str(plan), "--token-file", str(token),
                    "--mapping", str(tmp_path / "mapping.json")])
     assert code == 2
+
+
+# ---- v1 origin record
+
+def test_v1_origin_record_keeps_settings_and_redacts_secrets():
+    config = tracks_config("t1", key="kws", last_run="2026-01-01", warning="slow", src_user="u")
+    config.update(name="ER2ER tracks", type_slug="er2er_subject_sharing", password="pw", login="me")
+    v1 = fake_v1({"t1": config},
+                 {"o1": {"id": "o1", "name": "Dest A", "type_slug": "earth_ranger",
+                         "endpoint": f"https://{DEST_A}/", "token": "dest-secret"}},
+                 {"dg1": ["o1"]})
+    api = FakeApi()
+    spec = m.build_route(route_row("R1"), [dest_row("R1", DEST_A, "kws", "o1")], v1, api)
+    [item] = spec.sync_observations["v1_origin"]
+    assert item["url"] == "https://api.example.org/integrations/inboundconfigurations/t1/edit"
+    assert (item["inbound_id"], item["name"], item["type_slug"]) == ("t1", "ER2ER tracks", "er2er_subject_sharing")
+    s = item["settings"]
+    assert (s["token"], s["password"], s["login"]) == ("[redacted]", "[redacted]", "me")
+    assert s["state"] == {"provider_key": "kws", "src_user": "u"}
+    assert s["destinations"] == [{"id": "o1", "name": "Dest A", "endpoint": f"https://{DEST_A}/",
+                                  "token": "[redacted]"}]
+    text = m.json.dumps(spec.sync_observations)
+    assert "src-token" not in text and "dest-secret" not in text and "pw" not in text
+
+
+def test_empty_secrets_stay_empty():
+    assert m.redact_secrets({"token": "", "password": None, "api_secret": "x", "state": {"dest_token": "y"}}) == {
+        "token": "", "password": None, "api_secret": "[redacted]", "state": {"dest_token": "[redacted]"}}
+
+
+def test_v1_origin_is_stamped_when_the_route_is_written(tmp_path):
+    api = FakeApi()
+    v2 = FakeV2(api)
+    spec = planned_route("R001", v2)
+    spec.sync_observations["v1_origin"] = [{"inbound_id": "t-R001", "migrated_at": None}]
+    m.apply_route(spec, v2, {}, str(tmp_path / "mapping.json"))
+    source = next(b for _, b in api.posts if b["create_default_route"])
+    obv = next(c for c in source["configurations"] if c["action"] == "a-obv")
+    assert obv["data"]["v1_origin"][0]["migrated_at"].endswith("Z")

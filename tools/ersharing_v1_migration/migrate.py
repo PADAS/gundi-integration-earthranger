@@ -128,6 +128,46 @@ def v2_provider_key(mapping_default: Optional[str]) -> str:
     return V2_DEFAULT_PROVIDER_KEY
 
 
+REDACTED = "[redacted]"
+SECRET_KEY_PARTS = ("token", "password", "secret")
+# Run status, left out of the v1 origin record.
+V1_RUN_STATUS_KEYS = {"error", "warning", "last_run", "last_successful_run", "versions_mismatch",
+                      "v1_restricted_skipped"}
+
+
+def redact_secrets(value):
+    """Copy of value with every secret replaced by "[redacted]". Empty values stay empty."""
+    if isinstance(value, dict):
+        return {k: (REDACTED if any(p in str(k).lower() for p in SECRET_KEY_PARTS) and v not in (None, "")
+                    else redact_secrets(v))
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_secrets(v) for v in value]
+    return value
+
+
+def v1_inbound_url(api_base: str, inbound_id: str) -> str:
+    return f"{api_base}/integrations/inboundconfigurations/{inbound_id}/edit"
+
+
+def v1_origin_item(config: dict, api_base: str, destinations: Optional[List[dict]] = None) -> dict:
+    """The "Gundi v1 origin" record of one v1 config: its settings as they are now,
+    without run status and with secrets redacted."""
+    settings = {k: config.get(k) for k in ("id", "name", "type_slug", "provider", "owner", "enabled", "endpoint",
+                                           "login", "password", "token", "default_devicegroup")}
+    settings["state"] = {k: v for k, v in (config.get("state") or {}).items() if k not in V1_RUN_STATUS_KEYS}
+    if destinations is not None:
+        settings["destinations"] = [{k: o.get(k) for k in ("id", "name", "endpoint", "token")} for o in destinations]
+    return {
+        "inbound_id": config["id"],
+        "name": config.get("name"),
+        "type_slug": config.get("type_slug"),
+        "url": v1_inbound_url(api_base, config["id"]),
+        "migrated_at": None,   # set when the route is written
+        "settings": redact_secrets(settings),
+    }
+
+
 def feature_group_ids(value) -> List[str]:
     return sorted(str(i.get("id") if isinstance(i, dict) else i) for i in (value or []))
 
@@ -223,7 +263,7 @@ def build_route(plan_route: list, plan_dests: List[list], v1: V1, api: Api) -> R
         raise RouteError(f"v1 config(s) no longer enabled or not found: {', '.join(missing)}")
     configs = [v1.inbound[i] for i in event_ids + track_ids]
     for c in configs:
-        api.secrets.update(v for v in (c.get("token"), (c.get("state") or {}).get("dest_token")) if v)
+        api.secrets.update(v for v in (c.get("token"), c.get("password"), (c.get("state") or {}).get("dest_token")) if v)
 
     # One source: same host, owner and token across every v1 config of the route.
     sources = {(host_of(c["endpoint"]), c["owner"], c["token"]) for c in configs}
@@ -341,6 +381,18 @@ def build_route(plan_route: list, plan_dests: List[list], v1: V1, api: Api) -> R
         if d.tracks and v2_provider_key(d.provider_key) != d.provider_key:
             raise RouteError(f"v2 would send provider key {v2_provider_key(d.provider_key)!r} to {d.host}, "
                              f"v1 sends {d.provider_key!r}")
+
+    # The "Gundi v1 origin" record: each v1 config merged into this route, as it is now.
+    if sync_events is not None:
+        sync_events["v1_origin"] = [v1_origin_item(v1.inbound[i], api.base) for i in event_ids]
+    if sync_observations is not None:
+        sync_observations["v1_origin"] = [
+            v1_origin_item(v1.inbound[i], api.base,
+                           [v1.outbound[o] for o in v1.device_group_outbounds(v1.inbound[i]["default_devicegroup"])])
+            for i in track_ids]
+    record_text = json.dumps([(sync_events or {}).get("v1_origin"), (sync_observations or {}).get("v1_origin")])
+    if any(secret and secret in record_text for secret in api.secrets):
+        raise RouteError("a v1 secret would be saved in the v1 origin record")
 
     owner_name = plan_route[R_OWNER]
     return RouteSpec(route_id=rid, wave=plan_route[R_WAVE], source_host=source_host, owner_id=owner_id,
@@ -482,7 +534,8 @@ def saved_sync_settings(integration: dict) -> Dict[str, dict]:
 
 
 # Changed by people at cutover (run_on_schedule) or by the runner as it goes (start_from).
-_NOT_COMPARED = ("run_on_schedule", "start_from")
+# The v1 origin record is a snapshot taken when the route was written, so it isn't compared either.
+_NOT_COMPARED = ("run_on_schedule", "start_from", "v1_origin")
 
 
 def check_source_settings(spec: RouteSpec, src: dict) -> None:
@@ -593,6 +646,10 @@ def apply_route(spec: RouteSpec, v2: V2, mapping: dict, mapping_path: str) -> No
         v2._by_host_owner.pop((d.host, spec.owner_id), None)
 
     if spec.source_action == "create":
+        migrated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for cfg in (spec.sync_events, spec.sync_observations):
+            for item in (cfg or {}).get("v1_origin") or []:
+                item["migrated_at"] = migrated_at
         configurations = [{"action": v2.actions[AUTH], "data": {"authentication_type": "token", "token": spec.source_token}}]
         if spec.sync_events is not None:
             configurations.append({"action": v2.actions[SYNC_EVENTS], "data": spec.sync_events})

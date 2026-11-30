@@ -34,7 +34,8 @@ Routes outside wave 1 are refused unless you pass `--include-routes-not-in-wave-
 Without `--apply`, the script only reads. For each route it prints:
 
 - the source integration it would create
-- the `sync_events` and `sync_observations` settings
+- the `sync_events` and `sync_observations` settings, including the
+  `v1_origin` record (see below)
 - each destination it would reuse or create
 - the provider key v1 sends and the key v2 will send
 - the route's field mappings
@@ -61,6 +62,23 @@ For each route it:
    `field_mappings[<source id>]["obv"][<destination id>] = {"destination_field": "provider_key", "default": <key>}`.
 4. Reads the route back and checks the destinations and provider keys.
 5. Saves the ids in `mapping.json`, both by plan route and by v1 config id.
+
+## Gundi v1 origin record
+
+Both sync actions get a `v1_origin` list, with one item for each v1 config merged
+into the route. The portal shows it as "Gundi v1 origin". Each item has:
+
+- `inbound_id`, `name` and `type_slug` of the v1 config
+- `url`: its v1 page, `<api>/integrations/inboundconfigurations/<id>/edit`
+- `migrated_at`: when the route was written (empty in the dry run)
+- `settings`: the whole v1 config as it was at migration. For tracks, this includes
+  the device group's destinations. Run status (`error`, `warning`, `last_run`,
+  `last_successful_run`, `versions_mismatch`, `v1_restricted_skipped`) is left
+  out.
+
+Every value whose key contains `token`, `password` or `secret` is saved as
+`"[redacted]"`, and empty values stay empty. As a last check, the route is refused
+if any token or password read from v1 still appears in the record.
 
 ## Safety checks
 
