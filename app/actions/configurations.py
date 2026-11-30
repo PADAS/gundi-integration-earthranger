@@ -1,6 +1,6 @@
 from datetime import datetime
 from enum import Enum
-from typing import List, Optional, Sequence
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field, SecretStr
 
@@ -443,45 +443,23 @@ class ListEventFieldValuesQuery(ReferenceActionConfiguration):
     field_key: str
 
 
-RAW_VIEW_TITLE = "Legacy View"
-
-# v1 er2er state key -> form field path ("a.b" is a nested field). The portal's
-# raw view translates a pasted v1 state into the form, and the form back, with these.
-EVENTS_V1_KEYS = {
-    "prepend_system_to_categories": "compatibility.prepend_system_to_categories",
-    "prepend_system_to_event_types": "compatibility.prepend_system_to_event_types",
-    "prepend_system_to_event_titles": "compatibility.prepend_system_to_event_titles",
-    "update_schema": "compatibility.update_schema",
-    "delete_unmatched_events": "compatibility.delete_unmatched_events",
-    "source_system_value": "compatibility.source_system_value",
-    "source_system_name": "compatibility.source_system_name",
-    "within_featuregroups": "area_feature_groups",
-}
-OBSERVATIONS_V1_KEYS = {
-    "subject_group": "destination_subject_group",
-    "feature_groups": "area_feature_groups",
-    "subject_additional": "compatibility.subject_additional",
-    "src_user": "compatibility.src_user",
-}
-# v1 state keys with no form field are kept in the config as they are, except
-# these. Dropped: v1's own run status and sync window, which v2 doesn't read.
-# Masked: kept, but saved as "*******" so the secret never reaches the config.
-# dest_endpoint is dropped: destinations come from the connection, not from the share's settings.
-EVENTS_V1_DROP = ["days_to_sync", "dest_endpoint", "error", "last_run", "last_successful_run", "warning"]
-OBSERVATIONS_V1_DROP = ["batch_size", "error", "last_run", "last_successful_run", "look_back_window_hours",
-                        "schedule_interval_minutes"]
-V1_MASK = ["dest_token"]
-# Unwrapped: v1 stores these lists as [{"id": ...}]; the portal reads the named field of each item.
-OBSERVATIONS_V1_UNWRAP = {"feature_groups": "id"}
+V1_ORIGIN_TITLE = "Gundi v1 origin"
 
 
-def raw_view(v1_keys: dict, drop: Sequence[str] = (), mask: Sequence[str] = (), unwrap: Optional[dict] = None) -> dict:
-    """gundi:raw_view annotation: the portal shows a "Legacy View" of this
-    action and translates between it and the form with this key map."""
-    annotation = {"title": RAW_VIEW_TITLE, "map": dict(v1_keys), "drop": list(drop), "mask": list(mask)}
-    if unwrap:
-        annotation["unwrap"] = dict(unwrap)
-    return annotation
+def v1_origin_field() -> Any:
+    return Field(
+        None,
+        title=V1_ORIGIN_TITLE,
+        description="For routes migrated from Gundi v1: each v1 config's name, link and settings "
+                    "as they were at migration, with secrets redacted. Read-only; the share ignores it.",
+    )
+
+
+def v1_origin_ui(base: dict) -> None:
+    """Hides the record from the form; the portal shows it behind a "Gundi v1 origin" button,
+    only on routes whose config has it (routes migrated from v1)."""
+    base["v1_origin"] = {"ui:widget": "hidden"}
+    base["gundi:v1_origin"] = {"field": "v1_origin", "title": V1_ORIGIN_TITLE}
 
 
 class EventsCompatibility(BaseModel):
@@ -578,9 +556,11 @@ class SyncEventsConfig(PullActionConfiguration):
     compatibility: EventsCompatibility = Field(
         default_factory=EventsCompatibility, title="Advanced (v1 compatibility)"
     )
+    v1_origin: Optional[List[Dict[str, Any]]] = v1_origin_field()
 
     ui_global_options: GlobalUISchemaOptions = GlobalUISchemaOptions(
-        order=["run_on_schedule", "event_types", "area_feature_groups", "compatibility", "start_from"],
+        order=["run_on_schedule", "event_types", "area_feature_groups", "compatibility", "start_from",
+               "v1_origin"],
     )
 
     class Config:
@@ -602,7 +582,7 @@ class SyncEventsConfig(PullActionConfiguration):
             "prepend_system_to_categories", "prepend_system_to_event_types", "prepend_system_to_event_titles",
             "*", "delete_unmatched_events", "update_schema",
         ]}
-        base["gundi:raw_view"] = raw_view(EVENTS_V1_KEYS, drop=EVENTS_V1_DROP, mask=V1_MASK)
+        v1_origin_ui(base)
         base["gundi:share_preview"] = _share_preview("preview_events_share", "events", ["event_types"])
         return base
 
@@ -640,10 +620,11 @@ class SyncObservationsConfig(PullActionConfiguration):
     compatibility: ObservationsCompatibility = Field(
         default_factory=ObservationsCompatibility, title="Advanced (v1 compatibility)"
     )
+    v1_origin: Optional[List[Dict[str, Any]]] = v1_origin_field()
 
     ui_global_options: GlobalUISchemaOptions = GlobalUISchemaOptions(
         order=["run_on_schedule", "subject_groups", "destination_subject_group", "area_feature_groups",
-               "remove_deleted_subjects", "compatibility", "start_from"],
+               "remove_deleted_subjects", "compatibility", "start_from", "v1_origin"],
     )
 
     @classmethod
@@ -652,8 +633,7 @@ class SyncObservationsConfig(PullActionConfiguration):
         base["subject_groups"] = {"items": {"gundi:reference": _reference("list_subject_groups")}}
         base["area_feature_groups"] = {"items": {"gundi:reference": _reference("list_feature_groups")}}
         base["start_from"] = {"ui:widget": "hidden"}
-        base["gundi:raw_view"] = raw_view(OBSERVATIONS_V1_KEYS, drop=OBSERVATIONS_V1_DROP, mask=V1_MASK,
-                                           unwrap=OBSERVATIONS_V1_UNWRAP)
+        v1_origin_ui(base)
         base["gundi:share_preview"] = _share_preview("preview_subjects_share", "subjects", ["subject_groups"])
         return base
 
