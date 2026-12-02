@@ -96,6 +96,14 @@ if any token or password read from v1 still appears in the record.
 - **Destination reuse:** a destination is reused only when it's an EarthRanger
   integration at the same site, with the same owner and the same token. Several
   routes in one run share a destination created earlier in that run.
+- **Destination names:** v2 names are unique per integration type, so a new
+  destination is named `<site> - ER Sharing destination (<owner>)` only while no
+  other EarthRanger integration uses that name. Otherwise it gets the plan route id
+  as a suffix, for example a second destination at the same site with another token.
+  The route is refused when both names are taken.
+- **Extra routes:** v2 sends a source's data to every route it's in. A source made
+  by this script counts as done, or gets finished, only while its own route is the
+  only route it's in.
 - **Source reuse:** the source integration is matched only by the name this script
   gives it, so another connection of the owner is never reused. Reusing one would
   start sending this share's data to that connection's existing destinations.

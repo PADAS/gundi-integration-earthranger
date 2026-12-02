@@ -429,6 +429,7 @@ class V2:
         self._by_host_owner: Dict[tuple, List[dict]] = {}
         self._site_counts: Dict[str, int] = {}
         self.planned_dests: Dict[tuple, DestSpec] = {}   # (host, owner, token) -> first DestSpec
+        self.planned_names: set = set()                  # names given to new destinations in this run
 
     def _er_type(self) -> dict:
         for t in self.api.get_all("/v2/integrations/types/"):
@@ -466,6 +467,9 @@ class V2:
     def name_taken(self, name: str) -> bool:
         q = urllib.parse.urlencode({"type": self.type_id, "search": name, "page_size": 100})
         return any(i.get("name") == name for i in self.api.get_all(f"/v2/integrations/?{q}"))
+
+    def connection(self, integration_id: str) -> dict:
+        return self.api.get(f"/v2/connections/{integration_id}/")
 
     def route(self, route_id: str) -> dict:
         return self.api.get(f"/v2/routes/{route_id}/")
@@ -516,12 +520,13 @@ def resolve(spec: RouteSpec, v2: V2, mapping: dict, name: str) -> None:
             first = v2.planned_dests[key]
             d.v2_id, d.v2_name, d.v2_action = first.v2_id, first.v2_name, "reuse (created earlier in this run)"
             continue
-        d.v2_name, d.v2_action = f"{site_label(d.host)} - ER Sharing destination ({spec.owner_name})", "create"
+        d.v2_name, d.v2_action = new_destination_name(spec, d, v2), "create"
         d.others_at_site = v2.count_at_site(d.host)
         v2.planned_dests[key] = d
 
     if spec.source_action == "exists":
         check_existing_route(spec, v2)
+        check_no_other_routes(spec, v2)
         if spec.source_action == "resume":
             check_source_paused(existing[0])
 
@@ -561,6 +566,29 @@ def check_source_paused(src: dict) -> None:
     if running:
         raise RouteError(f"v2 integration {src['id']} has {', '.join(sorted(running))} running on a schedule; "
                          "turn that off before finishing this route")
+
+
+def new_destination_name(spec: RouteSpec, d: DestSpec, v2: V2) -> str:
+    """A name no EarthRanger integration in v2 has yet (v2 names are unique per type). The
+    plain name comes first; when it's taken, for example by a destination at this site with
+    another token, the plan route id is added. Neither holds a secret."""
+    base = f"{site_label(d.host)} - ER Sharing destination ({spec.owner_name})"
+    for name in (base, f"{base} ({spec.route_id})"):
+        if name not in v2.planned_names and not v2.name_taken(name):
+            v2.planned_names.add(name)
+            return name
+    raise RouteError(f"no free name for a new destination at {d.host}: {base!r} and its "
+                     f"{spec.route_id} variant are both taken")
+
+
+def check_no_other_routes(spec: RouteSpec, v2: V2) -> None:
+    """v2 sends a source's data to the destinations of every route it's in, with the provider
+    keys of all of them. So an integration made by this script may only be in its own route."""
+    rules = v2.connection(spec.source_v2_id).get("routing_rules") or []
+    others = sorted(str(r.get("id")) for r in rules if str(r.get("id")) != str(spec.v2_route_id))
+    if others:
+        raise RouteError(f"v2 integration {spec.source_v2_id} is also in route(s) {', '.join(others)}, "
+                         "which could send its data to other destinations; remove it from them first")
 
 
 def check_existing_route(spec: RouteSpec, v2: V2) -> None:
@@ -673,6 +701,7 @@ def apply_route(spec: RouteSpec, v2: V2, mapping: dict, mapping_path: str) -> No
         # Read the source again right before writing: it may have changed since the dry run.
         src = api.get(f"/v2/integrations/{spec.source_v2_id}/")
         check_source_paused(src)
+        check_no_other_routes(spec, v2)
         check_source_settings(spec, src)
     if not spec.v2_route_id:
         spec.v2_route_id = (api.get(f"/v2/integrations/{spec.source_v2_id}/").get("default_route") or {}).get("id")

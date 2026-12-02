@@ -170,6 +170,9 @@ class FakeV2:
     def route(self, route_id):
         return self.api.get(f"/v2/routes/{route_id}/")
 
+    def connection(self, integration_id):
+        return {"routing_rules": []}
+
 
 def planned_route(rid, v2):
     d = m.DestSpec(host=DEST_A, token="d", tracks=True, provider_key="kws")
@@ -342,3 +345,93 @@ def test_v1_origin_is_stamped_when_the_route_is_written(tmp_path):
     source = next(b for _, b in api.posts if b["create_default_route"])
     obv = next(c for c in source["configurations"] if c["action"] == "a-obv")
     assert obv["data"]["v1_origin"][0]["migrated_at"].endswith("Z")
+
+
+# ---- reviewer: destination names and extra routes
+
+def er_integration(iid, name, token, **extra):
+    return {"id": iid, "name": name, "enabled": True, **extra,
+            "configurations": [{"action": {"value": m.AUTH}, "data": {"authentication_type": "token", "token": token}},
+                               *extra.pop("configurations", [])]}
+
+
+class ResolveV2:
+    type_id = "er-type"
+
+    def __init__(self, at_site=(), routes=None, rules=None):
+        self.at_site = list(at_site)
+        self.routes, self.rules = routes or {}, rules or {}
+        self.planned_dests, self.planned_names = {}, set()
+
+    def er_integrations(self, host, owner_id):
+        return [i for i in self.at_site if i.get("host", DEST_A) == host]
+
+    def name_taken(self, name):
+        return any(i["name"] == name for i in self.at_site)
+
+    def count_at_site(self, host):
+        return len(self.at_site)
+
+    def route(self, route_id):
+        return self.routes[route_id]
+
+    def connection(self, integration_id):
+        return {"routing_rules": [{"id": r} for r in self.rules.get(integration_id, [])]}
+
+
+def new_spec(rid, token):
+    d = m.DestSpec(host=DEST_A, token=token, tracks=True, provider_key="kws")
+    return m.RouteSpec(route_id=rid, wave=1, source_host=SRC, owner_id=OWNER, owner_name="Owner",
+                       source_token="src-token", event_ids=[], track_ids=[f"t-{rid}"], dests={DEST_A: d},
+                       sync_events=None, sync_observations={"run_on_schedule": False})
+
+
+BASE_NAME = "desta - ER Sharing destination (Owner)"
+
+
+def test_destination_with_another_token_gets_its_own_name():
+    v2 = ResolveV2(at_site=[er_integration("old", BASE_NAME, "other-token")])
+    spec = new_spec("R007", "d")
+    m.resolve(spec, v2, {}, "source R007")
+    assert (spec.dests[DEST_A].v2_action, spec.dests[DEST_A].v2_name) == ("create", f"{BASE_NAME} (R007)")
+
+
+def test_two_new_destinations_with_different_tokens_get_different_names():
+    v2 = ResolveV2()
+    first, second = new_spec("R001", "token-1"), new_spec("R002", "token-2")
+    m.resolve(first, v2, {}, "source R001")
+    m.resolve(second, v2, {}, "source R002")
+    assert first.dests[DEST_A].v2_name == BASE_NAME
+    assert second.dests[DEST_A].v2_name == f"{BASE_NAME} (R002)"
+
+
+def test_no_free_destination_name_is_refused():
+    v2 = ResolveV2(at_site=[er_integration("a", BASE_NAME, "x"), er_integration("b", f"{BASE_NAME} (R007)", "y")])
+    with pytest.raises(m.RouteError, match="no free name"):
+        m.resolve(new_spec("R007", "d"), v2, {}, "source R007")
+
+
+def migrated_source_v2(extra_rules=()):
+    spec = new_spec("R001", "d")
+    source = er_integration("src-1", "source R001", "src-token", host=SRC, default_route={"id": "route-1"},
+                            configurations=[{"action": {"value": m.SYNC_OBSERVATIONS},
+                                             "data": {"run_on_schedule": False}}])
+    dest = er_integration("dest-1", BASE_NAME, "d")
+    fm = {"src-1": {"obv": {"dest-1": {"destination_field": "provider_key", "default": "kws"}}}}
+    v2 = ResolveV2(at_site=[source, dest],
+                   routes={"route-1": {"destinations": [{"id": "dest-1"}],
+                                       "configuration": {"data": {"field_mappings": fm}}}},
+                   rules={"src-1": ["route-1", *extra_rules]})
+    return spec, v2
+
+
+def test_migrated_route_is_complete_when_the_source_is_only_in_its_own_route():
+    spec, v2 = migrated_source_v2()
+    m.resolve(spec, v2, {}, "source R001")
+    assert spec.source_action == "exists"
+
+
+def test_source_in_an_extra_route_is_refused():
+    spec, v2 = migrated_source_v2(extra_rules=["route-9"])
+    with pytest.raises(m.RouteError, match="also in route.*route-9"):
+        m.resolve(spec, v2, {}, "source R001")
