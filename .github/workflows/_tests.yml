@@ -28,6 +28,12 @@ jobs:
       - name: Install compile dependencies
         run: pip-compile --output-file=requirements.txt requirements-base.in requirements-dev.in requirements.in
       - name: Install dependencies
+        # pyjq 2.6.0 builds its bundled C code from source. The ubuntu-26.04 runner image's
+        # newer GCC compiles C as C23 by default, and that bundled code only builds as C17.
+        # pyjq runs ./configure with its own CFLAGS=-fPIC, which replaces CFLAGS from the
+        # environment, so the flag goes on the compiler command instead.
+        env:
+          CC: gcc -std=gnu17
         run: pip install --no-cache-dir -r requirements.txt
       - name: Run unit tests
         run: pytest
