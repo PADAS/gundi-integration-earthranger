@@ -439,17 +439,53 @@ def test_source_in_an_extra_route_is_refused():
 
 # ---- dev test mode
 
+def dev_test_specs(order):
+    specs = {"R001": new_spec("R001", "real-1"), "R002": new_spec("R002", "real-1"), "R003": new_spec("R003", "real-2")}
+    specs["R003"].source_token = "src-token-2"
+    for rid in order:
+        m.make_dev_test(specs[rid], "dev-org", "Gundi Engineering Test")
+    return {rid: specs[rid] for rid in order}
+
+
 def test_dev_test_swaps_owner_and_tokens_for_placeholders():
-    placeholders = {}
-    first, second, other = new_spec("R001", "real-1"), new_spec("R002", "real-1"), new_spec("R003", "real-2")
-    for spec in (first, second, other):
-        m.make_dev_test(spec, "dev-org", "Gundi Engineering Test", placeholders)
+    specs = dev_test_specs(["R001", "R002", "R003"])
+    first, second, other = specs["R001"], specs["R002"], specs["R003"]
     assert (first.owner_id, first.owner_name) == ("dev-org", "Gundi Engineering Test")
-    assert first.source_token == "placeholder-source-srca.pamdas.org-1"
-    assert first.dests[DEST_A].token == second.dests[DEST_A].token == "placeholder-destination-desta.pamdas.org-1"
-    assert other.dests[DEST_A].token == "placeholder-destination-desta.pamdas.org-2"
-    text = repr([first, second, other]) + repr([d.token for s in (first, second, other) for d in s.dests.values()])
-    assert "real-1" not in text and "real-2" not in text
+    assert first.source_token.startswith("placeholder-source-srca.pamdas.org-")
+    assert first.source_token != other.source_token
+    assert first.dests[DEST_A].token == second.dests[DEST_A].token
+    assert first.dests[DEST_A].token.startswith("placeholder-destination-desta.pamdas.org-")
+    assert other.dests[DEST_A].token != first.dests[DEST_A].token
+    text = repr(list(specs.values())) + repr([d.token for s in specs.values() for d in s.dests.values()])
+    assert "real-1" not in text and "real-2" not in text and "src-token" not in text
+
+
+def test_dev_test_placeholders_are_the_same_for_a_subset_or_another_order():
+    full = dev_test_specs(["R001", "R002", "R003"])
+    for order in (["R003"], ["R003", "R001"], ["R002", "R003", "R001"]):
+        rerun = dev_test_specs(order)
+        for rid, spec in rerun.items():
+            assert spec.source_token == full[rid].source_token
+            assert spec.dests[DEST_A].token == full[rid].dests[DEST_A].token
+
+
+def test_dev_test_rerun_of_one_route_recognizes_its_source_and_destination():
+    first_run = dev_test_specs(["R001", "R003"])["R003"]
+    rerun = dev_test_specs(["R003"])["R003"]
+    source = er_integration("src-3", "source R003", first_run.source_token, host=SRC,
+                            default_route={"id": "route-3"},
+                            configurations=[{"action": {"value": m.SYNC_OBSERVATIONS},
+                                             "data": {"run_on_schedule": False}}])
+    dest = er_integration("dest-3", BASE_NAME, first_run.dests[DEST_A].token)
+    fm = {"src-3": {"obv": {"dest-3": {"destination_field": "provider_key", "default": "kws"}}}}
+    v2 = ResolveV2(at_site=[source, dest],
+                   routes={"route-3": {"destinations": [{"id": "dest-3"}],
+                                       "configuration": {"data": {"field_mappings": fm}}}},
+                   rules={"src-3": ["route-3"]})
+    rerun.owner_id = OWNER   # the fake integrations are owned by OWNER
+    m.resolve(rerun, v2, {}, "source R003")
+    assert rerun.source_action == "exists"
+    assert rerun.dests[DEST_A].v2_action == "reuse"
 
 
 def test_dev_test_never_runs_against_prod():

@@ -8,6 +8,7 @@ Dry run by default: it only reads, and prints what each selected route would cre
 Standard library only. Tokens are read from the v1 API at run time and are never printed.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -754,22 +755,23 @@ def record(spec: RouteSpec, mapping: dict, path: str) -> None:
 
 # ---------------------------------------------------------------- dev test
 
-def make_dev_test(spec: RouteSpec, owner_id: str, owner_name: str, placeholders: Dict[tuple, str]) -> None:
+def dev_test_placeholder(kind: str, host: str, real: str) -> str:
+    """A placeholder that stands for one real token at one site. It's a short hash of
+    the token, so it's the same on every run whatever routes are picked or in what order,
+    and the token can't be read back from it."""
+    digest = hashlib.sha256(f"{kind}\0{host}\0{real}".encode()).hexdigest()[:12]
+    return f"placeholder-{kind}-{host}-{digest}"
+
+
+def make_dev_test(spec: RouteSpec, owner_id: str, owner_name: str) -> None:
     """Turn a route built from prod v1 into a safe copy for a test environment: one test
     organization owns it, and every token is a placeholder, so no prod secret is written
-    and nothing can reach a real site. The same real token at the same site gets the same
-    placeholder, so destination reuse works as it would with real tokens."""
-    def placeholder(kind: str, host: str, real: str) -> str:
-        key = (kind, host, real)
-        if key not in placeholders:
-            n = sum(1 for k in placeholders if k[:2] == (kind, host)) + 1
-            placeholders[key] = f"placeholder-{kind}-{host}-{n}"
-        return placeholders[key]
-
+    and nothing can reach a real site. The same real token at the same site always gets the
+    same placeholder, so destination reuse and re-runs work as they would with real tokens."""
     spec.owner_id, spec.owner_name = owner_id, owner_name
-    spec.source_token = placeholder("source", spec.source_host, spec.source_token)
+    spec.source_token = dev_test_placeholder("source", spec.source_host, spec.source_token)
     for d in spec.dests.values():
-        d.token = placeholder("destination", d.host, d.token)
+        d.token = dev_test_placeholder("destination", d.host, d.token)
 
 
 # ---------------------------------------------------------------- main
@@ -852,7 +854,7 @@ def main(argv=None) -> int:
     mode = "APPLY" if args.apply else "DRY RUN (reads only)"
     print(f"{mode} against {api.base}, {len(plan_routes)} route(s), plan {args.plan}")
     v1, v2 = V1(v1_api), V2(api)
-    test_owner_name, placeholders = "", {}
+    test_owner_name = ""
     if args.dev_test_org:
         test_owner_name = api.get(f"/v2/organizations/{args.dev_test_org}/")["name"]
         print(f"DEV TEST: v1 read from {v1_api.base}; routes written as {test_owner_name} "
@@ -868,7 +870,7 @@ def main(argv=None) -> int:
         try:
             spec = build_route(r, dests_by_route.get(r[R_ID], []), v1, v1_api)
             if args.dev_test_org:
-                make_dev_test(spec, args.dev_test_org, test_owner_name, placeholders)
+                make_dev_test(spec, args.dev_test_org, test_owner_name)
             resolve(spec, v2, mapping, names[r[R_ID]])
             print(describe(spec, v2))
             ready.append(spec)
