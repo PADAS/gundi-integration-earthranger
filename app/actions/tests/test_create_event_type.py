@@ -27,6 +27,7 @@ WANTED = {
     "icon": "generic_rep",
     "form_schema": FORM,
 }
+V2_ROOT = "https://er.example.org/api/v2.0"
 CATEGORIES = [{"value": "monitoring", "display": "Monitoring"}, {"value": "security", "display": "Security"}]
 
 
@@ -40,7 +41,8 @@ def activity_log(mocker):
 def site(mocker):
     """The EarthRanger client the handler gets: a site with no such event type."""
     instance = mocker.create_autospec(AsyncERClient, instance=True)
-    instance.get_event_type.side_effect = ERClientNotFound("not found", status_code=404)
+    instance._api_root.return_value = V2_ROOT
+    instance._get.side_effect = ERClientNotFound("not found", status_code=404)
     instance.get_event_types.return_value = []
     instance.get_event_categories.return_value = CATEGORIES
     instance.post_event_type.return_value = {}
@@ -125,8 +127,8 @@ async def test_icon_is_left_to_earthranger_when_not_given(site, er_integration_v
 
 @pytest.mark.asyncio
 async def test_existing_event_type_is_reported_and_left_alone(site, er_integration_v2_provider):
-    site.get_event_type.side_effect = None
-    site.get_event_type.return_value = {
+    site._get.side_effect = None
+    site._get.return_value = {
         "value": "olmoearth_detection", "category": "security", "geometry_type": "Point",
     }
     result = await action_create_event_type(er_integration_v2_provider, CreateEventTypeConfig.parse_obj(WANTED))
@@ -138,6 +140,33 @@ async def test_existing_event_type_is_reported_and_left_alone(site, er_integrati
     }
     site.post_event_type.assert_not_awaited()
     site.get_event_categories.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_inactive_event_type_counts_as_existing_and_stays_inactive(site, er_integration_v2_provider):
+    """EarthRanger answers 404 for an inactive v2 type unless inactive types are
+    asked for, and refuses a second type with its value."""
+    inactive = {"value": "olmoearth_detection", "category": "monitoring", "geometry_type": "Polygon",
+                "is_active": False}
+
+    async def lookup(path, base_url=None, params=None):
+        if (params or {}).get("include_inactive"):
+            return inactive
+        raise ERClientNotFound("not found", status_code=404)
+
+    site._get.side_effect = lookup
+    result = await action_create_event_type(er_integration_v2_provider, CreateEventTypeConfig.parse_obj(WANTED))
+    assert result == {
+        "status": "already_exists",
+        "event_type": "olmoearth_detection",
+        "category": "monitoring",
+        "geometry_type": "Polygon",
+    }
+    site._get.assert_awaited_once_with(
+        "activity/eventtypes/olmoearth_detection", base_url=V2_ROOT, params={"include_inactive": True}
+    )
+    site.post_event_type.assert_not_awaited()
+    site.patch_event_type.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -1982,7 +1982,14 @@ async def action_create_event_type(integration: Integration, action_config: Crea
     value = action_config.value
     async with _translating_er_client(integration) as earth_ranger:
         try:
-            existing = await earth_ranger.get_event_type(value, version=VERSION_2_0)
+            # Asked for directly: without include_inactive EarthRanger answers
+            # 404 for an inactive type, and the client's get_event_type can't
+            # pass it. An inactive type still blocks a second one with its value.
+            existing = await earth_ranger._get(
+                f"activity/eventtypes/{value}",
+                base_url=earth_ranger._api_root(VERSION_2_0),
+                params={"include_inactive": True},
+            )
         except ERClientNotFound:
             existing = None
         if not existing:
