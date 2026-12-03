@@ -125,6 +125,26 @@ async def test_v1_source_type_with_provenance_already_declared_is_not_patched():
 
 
 @pytest.mark.asyncio
+async def test_v1_source_type_uses_an_inactive_destination_type():
+    source, dest = sites()
+    dest_type = {**v2_dest_type("sitea_patrol_log"), "is_active": False}
+    add_provenance_fields_to_v2_schema(dest_type["schema"])
+    dest.event_types["sitea_patrol_log"] = dest_type
+    assert (await EventTypeSync(source, dest, SETTINGS).ensure("patrol_log"))["value"] == "sitea_patrol_log"
+    assert not dest.calls_to("post_event_type_v2") and not dest.calls_to("patch_event_type_v2")
+
+
+@pytest.mark.asyncio
+async def test_inactive_destination_type_stays_inactive_when_updated():
+    source, dest = sites()
+    dest.event_types["sitea_wildlife_sighting"] = {**v2_dest_type("sitea_wildlife_sighting"), "is_active": False}
+    ready = await EventTypeSync(source, dest, SETTINGS).ensure("wildlife_sighting")
+    assert ready["is_active"] is False
+    assert dest.calls_to("patch_event_type_v2") and not dest.calls_to("post_event_type_v2")
+    assert dest.event_types["sitea_wildlife_sighting"]["is_active"] is False
+
+
+@pytest.mark.asyncio
 async def test_v1_source_type_needs_provenance_when_updates_are_off():
     source, dest = sites()
     dest.event_types["sitea_patrol_log"] = v2_dest_type("sitea_patrol_log")

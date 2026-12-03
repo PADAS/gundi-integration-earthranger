@@ -252,6 +252,7 @@ class FakeSite:
         return copy.deepcopy(list(self.event_types_v1.values()))
 
     async def get_event_type_v2(self, value):
+        # Like the real lookup, inactive types are found too.
         self._hit("get_event_type_v2", value)
         return copy.deepcopy(self.event_types.get(value))
 

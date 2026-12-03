@@ -302,8 +302,15 @@ class ERSite:
         return _results(await self._call(lambda: self._client.get_event_types(include_inactive=True)))
 
     async def get_event_type_v2(self, value: str) -> Optional[dict]:
+        """The site's v2 event type with this value, inactive ones included: a type switched
+        off at the site still exists, takes new events and can't be created again."""
         return await self._call(
-            lambda: self._client.get_event_type(value, version=VERSION_2_0, include_schema=True), none_on_404=True
+            lambda: self._client._get(
+                f"activity/eventtypes/{value}",
+                base_url=self._client._api_root(VERSION_2_0),
+                params={"include_schema": True, "include_inactive": True},
+            ),
+            none_on_404=True,
         )
 
     async def list_event_type_icons(self) -> Optional[Set[str]]:
