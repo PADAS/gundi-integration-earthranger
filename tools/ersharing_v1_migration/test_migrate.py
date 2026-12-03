@@ -104,6 +104,7 @@ def test_tracks_route_is_built_from_live_v1():
     d = spec.dests[DEST_A]
     assert (d.tracks, d.events, d.provider_key, d.token) == (True, False, "kws", "d")
     assert spec.sync_observations["run_on_schedule"] is False
+    assert spec.sync_observations["remove_deleted_subjects"] is False
     assert spec.sync_observations["destination_subject_group"] == "Group"
 
 

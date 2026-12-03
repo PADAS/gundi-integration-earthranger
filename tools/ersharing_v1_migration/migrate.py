@@ -352,6 +352,9 @@ def build_route(plan_route: list, plan_dests: List[list], v1: V1, api: Api) -> R
             "subject_groups": [],
             "destination_subject_group": (st.get("subject_group") or "").strip() or None,
             "area_feature_groups": feature_group_ids(st.get("feature_groups")),
+            # v1 never removed subjects at the destination, and v1 destination tokens
+            # can't read the destination's subject groups, which the removal needs.
+            "remove_deleted_subjects": False,
             "compatibility": {
                 "subject_additional": strict_bool(st, "subject_additional", True),
                 "src_user": st.get("src_user") or None,

@@ -57,6 +57,9 @@ For each route it:
    site, owned by the route owner, with the v1 token.
 2. Creates the source integration with its default route. The integration is off
    (`enabled: false`), and `run_on_schedule` is off on both sync actions.
+   "Remove subjects deleted at the source" (`remove_deleted_subjects`) is off on
+   `sync_observations`: v1 never removed subjects, and v1 destination tokens can't
+   read the destination's subject groups, which that removal needs.
 3. Adds the destinations to the route. For tracks, it also sets each destination's
    provider key as a route field mapping:
    `field_mappings[<source id>]["obv"][<destination id>] = {"destination_field": "provider_key", "default": <key>}`.
