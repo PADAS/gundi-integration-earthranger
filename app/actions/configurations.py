@@ -1,8 +1,9 @@
+import json
 from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, validator
 
 from app.services.utils import FieldWithUIOptions, GlobalUISchemaOptions, UIOptions
 from .core import AuthActionConfiguration, GenericActionConfiguration, PullActionConfiguration, ExecutableActionMixin, ReferenceActionConfiguration
@@ -145,6 +146,114 @@ class ShowPermissionsConfig(GenericActionConfiguration, ExecutableActionMixin):
         title="Include Subjects from Subgroups in Parent Group",
         description="When showing subjects from a group, include subjects from its subgroups as well."
     )
+
+
+class EventGeometryType(str, Enum):
+    POINT = "Point"
+    POLYGON = "Polygon"
+
+
+# The form of an event type with no fields, as EarthRanger's v2 API takes it.
+EMPTY_EVENT_FORM = {
+    "json": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {},
+        "required": [],
+        "type": "object",
+        "unevaluatedProperties": False,
+    },
+    "ui": {"fields": {}, "headers": {}, "order": [], "sections": {}},
+}
+
+
+class CreateEventTypeConfig(GenericActionConfiguration, ExecutableActionMixin):
+    """Adds an event type to the EarthRanger site, unless it already has one with
+    that value. Other integrations that send events here run it to set up the
+    event type their events arrive as."""
+
+    value: str = Field(
+        ...,
+        title="Value",
+        regex=r"^[a-z0-9_]+$",
+        example="olmoearth_detection",
+        description="The event type's identifier in EarthRanger: lowercase letters, digits and underscores.",
+    )
+    display: str = Field(
+        ...,
+        min_length=1,
+        title="Display name",
+        example="OlmoEarth Detection",
+        description="The name EarthRanger shows for the event type.",
+    )
+    category: str = Field(
+        ...,
+        min_length=1,
+        title="Event category",
+        description="The existing EarthRanger event category to create the event type in.",
+    )
+    geometry_type: EventGeometryType = Field(
+        EventGeometryType.POINT,
+        title="Geometry",
+        description="Whether events of this type are located by a point or by a polygon.",
+    )
+    icon: Optional[str] = Field(
+        None,
+        title="Icon",
+        example="generic_rep",
+        description="The name of an EarthRanger event type icon. EarthRanger picks its default when empty.",
+    )
+    default_priority: int = Field(
+        0,
+        title="Default priority",
+        description="0 (gray), 100 (green), 200 (amber) or 300 (red).",
+    )
+    # Named form_schema because pydantic models already have a schema() method.
+    form_schema: Dict[str, Any] = Field(
+        default_factory=lambda: json.loads(json.dumps(EMPTY_EVENT_FORM)),
+        title="Form",
+        description='The event type\'s form as EarthRanger\'s v2 schema: a JSON object with "json" and "ui". Leave empty for an event type with no fields.',
+    )
+
+    ui_global_options: GlobalUISchemaOptions = GlobalUISchemaOptions(
+        order=["value", "display", "category", "geometry_type", "icon", "default_priority", "form_schema"],
+    )
+
+    class Config:
+        @staticmethod
+        def schema_extra(schema: dict):
+            # The portal renders an object as nested inputs with nowhere to paste a
+            # document, so the form is advertised as text and parsed below.
+            schema["properties"]["form_schema"]["type"] = "string"
+
+    @validator("form_schema", pre=True)
+    def _form_from_text(cls, value):
+        if value in (None, ""):
+            return json.loads(json.dumps(EMPTY_EVENT_FORM))
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError as exc:
+                raise ValueError("The form must be a JSON object") from exc
+        return value
+
+    @validator("form_schema")
+    def _form_has_both_parts(cls, value):
+        if not isinstance(value.get("json"), dict) or not isinstance(value.get("ui"), dict):
+            raise ValueError('The form needs a "json" object and a "ui" object')
+        return value
+
+    @validator("default_priority")
+    def _known_priority(cls, value):
+        if value not in (0, 100, 200, 300):
+            raise ValueError("Priority must be 0, 100, 200 or 300")
+        return value
+
+    @classmethod
+    def ui_schema(cls, *args, **kwargs):
+        base = super().ui_schema(*args, **kwargs)
+        base.setdefault("category", {})["gundi:reference"] = _reference("list_event_categories")
+        base.setdefault("form_schema", {})["ui:widget"] = "textarea"
+        return base
 
 
 class PullObservationsConfig(PullActionConfiguration):
