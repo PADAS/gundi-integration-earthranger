@@ -1,3 +1,5 @@
 mapping.json
 mapping.json.tmp
 dry-run-*.txt
+mapping-dev-test.json
+mapping-dev-test.json.tmp

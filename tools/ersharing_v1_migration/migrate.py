@@ -24,6 +24,7 @@ DEFAULT_API = "https://api.gundiservice.org"
 DEFAULT_TOKEN_FILE = os.path.expanduser("~/.config/gundi/portal-token-prod")
 DEFAULT_PLAN = os.path.join(HERE, "plan.json")
 DEFAULT_MAPPING = os.path.join(HERE, "mapping.json")
+DEV_TEST_MAPPING = os.path.join(HERE, "mapping-dev-test.json")
 
 ER_TYPE = "earth_ranger"
 AUTH, SYNC_EVENTS, SYNC_OBSERVATIONS = "auth", "sync_events", "sync_observations"
@@ -751,6 +752,26 @@ def record(spec: RouteSpec, mapping: dict, path: str) -> None:
     os.replace(tmp, path)
 
 
+# ---------------------------------------------------------------- dev test
+
+def make_dev_test(spec: RouteSpec, owner_id: str, owner_name: str, placeholders: Dict[tuple, str]) -> None:
+    """Turn a route built from prod v1 into a safe copy for a test environment: one test
+    organization owns it, and every token is a placeholder, so no prod secret is written
+    and nothing can reach a real site. The same real token at the same site gets the same
+    placeholder, so destination reuse works as it would with real tokens."""
+    def placeholder(kind: str, host: str, real: str) -> str:
+        key = (kind, host, real)
+        if key not in placeholders:
+            n = sum(1 for k in placeholders if k[:2] == (kind, host)) + 1
+            placeholders[key] = f"placeholder-{kind}-{host}-{n}"
+        return placeholders[key]
+
+    spec.owner_id, spec.owner_name = owner_id, owner_name
+    spec.source_token = placeholder("source", spec.source_host, spec.source_token)
+    for d in spec.dests.values():
+        d.token = placeholder("destination", d.host, d.token)
+
+
 # ---------------------------------------------------------------- main
 
 def select_routes(plan: dict, args) -> List[list]:
@@ -794,9 +815,20 @@ def main(argv=None) -> int:
     p.add_argument("--apply", action="store_true", help="make the writes (asks for confirmation first)")
     p.add_argument("--plan", default=DEFAULT_PLAN)
     p.add_argument("--mapping", default=DEFAULT_MAPPING, help="v1 -> v2 id mapping file, written by --apply")
-    p.add_argument("--api", default=DEFAULT_API)
-    p.add_argument("--token-file", default=DEFAULT_TOKEN_FILE, help="portal bearer token")
+    p.add_argument("--api", default=DEFAULT_API, help="Gundi API the v2 routes are written to")
+    p.add_argument("--token-file", default=DEFAULT_TOKEN_FILE, help="portal bearer token for --api")
+    test = p.add_argument_group("test run in another Gundi environment (never prod)")
+    test.add_argument("--dev-test-org", metavar="ORG_ID",
+                      help="read v1 from --v1-api, write to --api as this organization, with placeholder tokens")
+    test.add_argument("--v1-api", default=DEFAULT_API, help="Gundi API the v1 shares are read from (with --dev-test-org)")
+    test.add_argument("--v1-token-file", default=DEFAULT_TOKEN_FILE, help="portal bearer token for --v1-api")
     args = p.parse_args(argv)
+    if args.dev_test_org:
+        if urllib.parse.urlparse(args.api).hostname == urllib.parse.urlparse(DEFAULT_API).hostname:
+            raise SystemExit("--dev-test-org writes placeholder tokens, so it never runs against prod: "
+                             "set --api to the test environment")
+        if args.mapping == DEFAULT_MAPPING:
+            args.mapping = DEV_TEST_MAPPING
 
     with open(args.plan) as f:
         plan = json.load(f)
@@ -811,9 +843,20 @@ def main(argv=None) -> int:
 
     with open(args.token_file) as f:
         api = Api(args.api, f.read().strip())
+    v1_api = api
+    if args.dev_test_org:
+        with open(args.v1_token_file) as f:
+            v1_api = Api(args.v1_api, f.read().strip())
+        v1_api.secrets |= api.secrets
+        api.secrets = v1_api.secrets   # one set, so either side redacts every token
     mode = "APPLY" if args.apply else "DRY RUN (reads only)"
     print(f"{mode} against {api.base}, {len(plan_routes)} route(s), plan {args.plan}")
-    v1, v2 = V1(api), V2(api)
+    v1, v2 = V1(v1_api), V2(api)
+    test_owner_name, placeholders = "", {}
+    if args.dev_test_org:
+        test_owner_name = api.get(f"/v2/organizations/{args.dev_test_org}/")["name"]
+        print(f"DEV TEST: v1 read from {v1_api.base}; routes written as {test_owner_name} "
+              f"({args.dev_test_org}) with placeholder tokens; mapping file {args.mapping}")
     missing = v2.missing_actions()
     if missing:
         print(f"NOTE: the v2 {ER_TYPE} type has no {', '.join(missing)} action yet; --apply will refuse until it does.")
@@ -823,7 +866,9 @@ def main(argv=None) -> int:
     refused: List[tuple] = []
     for r in plan_routes:
         try:
-            spec = build_route(r, dests_by_route.get(r[R_ID], []), v1, api)
+            spec = build_route(r, dests_by_route.get(r[R_ID], []), v1, v1_api)
+            if args.dev_test_org:
+                make_dev_test(spec, args.dev_test_org, test_owner_name, placeholders)
             resolve(spec, v2, mapping, names[r[R_ID]])
             print(describe(spec, v2))
             ready.append(spec)

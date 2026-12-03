@@ -435,3 +435,23 @@ def test_source_in_an_extra_route_is_refused():
     spec, v2 = migrated_source_v2(extra_rules=["route-9"])
     with pytest.raises(m.RouteError, match="also in route.*route-9"):
         m.resolve(spec, v2, {}, "source R001")
+
+
+# ---- dev test mode
+
+def test_dev_test_swaps_owner_and_tokens_for_placeholders():
+    placeholders = {}
+    first, second, other = new_spec("R001", "real-1"), new_spec("R002", "real-1"), new_spec("R003", "real-2")
+    for spec in (first, second, other):
+        m.make_dev_test(spec, "dev-org", "Gundi Engineering Test", placeholders)
+    assert (first.owner_id, first.owner_name) == ("dev-org", "Gundi Engineering Test")
+    assert first.source_token == "placeholder-source-srca.pamdas.org-1"
+    assert first.dests[DEST_A].token == second.dests[DEST_A].token == "placeholder-destination-desta.pamdas.org-1"
+    assert other.dests[DEST_A].token == "placeholder-destination-desta.pamdas.org-2"
+    text = repr([first, second, other]) + repr([d.token for s in (first, second, other) for d in s.dests.values()])
+    assert "real-1" not in text and "real-2" not in text
+
+
+def test_dev_test_never_runs_against_prod():
+    with pytest.raises(SystemExit, match="never runs against prod"):
+        m.main(["--route", "R001", "--dev-test-org", "dev-org"])
