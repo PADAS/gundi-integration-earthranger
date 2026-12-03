@@ -166,6 +166,25 @@ def er_status_error(status):
 
 
 @pytest.mark.asyncio
+async def test_get_event_type_v2_finds_inactive_types():
+    client = MagicMock()
+    client._api_root = MagicMock(return_value="https://siteb.pamdas.org/api/v2.0")
+    client._get = AsyncMock(return_value={"value": "sitea_x", "is_active": False})
+    assert (await site(client).get_event_type_v2("sitea_x"))["is_active"] is False
+    client._get.assert_awaited_once_with(
+        "activity/eventtypes/sitea_x", base_url="https://siteb.pamdas.org/api/v2.0",
+        params={"include_schema": True, "include_inactive": True},
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_event_type_v2_is_none_on_404():
+    client = MagicMock()
+    client._get = AsyncMock(side_effect=er_status_error(404))
+    assert await site(client).get_event_type_v2("sitea_x") is None
+
+
+@pytest.mark.asyncio
 async def test_can_read_is_true_on_200_and_passes_extra_params():
     client = MagicMock()
     client._get = AsyncMock(return_value={"results": []})

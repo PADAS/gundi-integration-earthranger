@@ -201,6 +201,9 @@ class EventTypeSync:
         wanted = clean_event_type(src, self._s)
         existing = await self._dest.get_event_type_v2(wanted["value"])
         wanted = await self._with_icon(wanted, exists=existing is not None)
+        if existing is not None and existing.get("is_active") is False:
+            # A type switched off at the destination stays off: sharing never turns it back on.
+            wanted["is_active"] = False
         if existing is None:
             # The v2 API can't address a v1 type, so a destination that still has this value
             # as a v1 type is shared into as it is, as v1 sharing did.
