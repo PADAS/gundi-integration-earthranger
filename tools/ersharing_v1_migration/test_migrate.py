@@ -211,7 +211,7 @@ def planned_route(rid, v2):
     else:
         d.v2_action, d.v2_name = "create", "desta - ER Sharing destination (Owner)"
         v2.planned_dests[key] = d
-    return m.RouteSpec(route_id=rid, wave=1, source_host=SRC, owner_id=OWNER, owner_name="Owner",
+    return m.RouteSpec(route_id=rid, wave=1, source_host=SRC, owner_id=OWNER, owner_name="Owner", v2_owner_id=OWNER,
                        source_token="src-token", event_ids=[], track_ids=[f"t-{rid}"], dests={DEST_A: d},
                        sync_events=None, sync_observations={"run_on_schedule": False}, name=f"name {rid}",
                        source_action="create")
@@ -343,7 +343,7 @@ def test_v1_origin_record_keeps_settings_and_redacts_secrets():
     config = tracks_config("t1", key="kws", last_run="2026-01-01", warning="slow", src_user="u")
     config.update(name="ER2ER tracks", type_slug="er2er_subject_sharing", password="pw", login="me")
     v1 = fake_v1({"t1": config},
-                 {"o1": {"id": "o1", "name": "Dest A", "type_slug": "earth_ranger",
+                 {"o1": {"id": "o1", "name": "Dest A", "type_slug": "earth_ranger", "owner": "dest-org",
                          "endpoint": f"https://{DEST_A}/", "token": "dest-secret"}},
                  {"dg1": ["o1"]})
     api = FakeApi()
@@ -354,8 +354,8 @@ def test_v1_origin_record_keeps_settings_and_redacts_secrets():
     s = item["settings"]
     assert (s["token"], s["password"], s["login"]) == ("[redacted]", "[redacted]", "me")
     assert s["state"] == {"provider_key": "kws", "src_user": "u"}
-    assert s["destinations"] == [{"id": "o1", "name": "Dest A", "endpoint": f"https://{DEST_A}/",
-                                  "token": "[redacted]"}]
+    assert s["destinations"] == [{"id": "o1", "name": "Dest A", "owner": "dest-org",
+                                  "endpoint": f"https://{DEST_A}/", "token": "[redacted]"}]
     text = m.json.dumps(spec.sync_observations)
     assert "src-token" not in text and "dest-secret" not in text and "pw" not in text
 
@@ -410,7 +410,7 @@ class ResolveV2:
 
 def new_spec(rid, token):
     d = m.DestSpec(host=DEST_A, token=token, tracks=True, provider_key="kws")
-    return m.RouteSpec(route_id=rid, wave=1, source_host=SRC, owner_id=OWNER, owner_name="Owner",
+    return m.RouteSpec(route_id=rid, wave=1, source_host=SRC, owner_id=OWNER, owner_name="Owner", v2_owner_id=OWNER,
                        source_token="src-token", event_ids=[], track_ids=[f"t-{rid}"], dests={DEST_A: d},
                        sync_events=None, sync_observations={"run_on_schedule": False})
 
@@ -511,7 +511,7 @@ def test_dev_test_rerun_of_one_route_recognizes_its_source_and_destination():
                    routes={"route-3": {"destinations": [{"id": "dest-3"}],
                                        "configuration": {"data": {"field_mappings": fm}}}},
                    rules={"src-3": ["route-3"]})
-    rerun.owner_id = OWNER   # the fake integrations are owned by OWNER
+    rerun.owner_id = rerun.v2_owner_id = OWNER   # the fake integrations are owned by OWNER
     m.resolve(rerun, v2, {}, "source R003")
     assert rerun.source_action == "exists"
     assert rerun.dests[DEST_A].v2_action == "reuse"
@@ -520,3 +520,23 @@ def test_dev_test_rerun_of_one_route_recognizes_its_source_and_destination():
 def test_dev_test_never_runs_against_prod():
     with pytest.raises(SystemExit, match="never runs against prod"):
         m.main(["--route", "R001", "--dev-test-org", "dev-org"])
+
+
+
+# ---- ER2ER workspace
+
+def test_source_and_destination_are_owned_by_the_workspace(tmp_path):
+    api = FakeApi()
+    v2 = FakeV2(api)
+    spec = planned_route("R001", v2)
+    spec.v2_owner_id = "er2er-workspace"
+    m.apply_route(spec, v2, {}, str(tmp_path / "mapping.json"))
+    assert {b["owner"] for _, b in api.posts} == {"er2er-workspace"}
+
+
+def test_a_route_without_a_workspace_is_refused():
+    v2 = FakeV2(FakeApi())
+    spec = planned_route("R001", v2)
+    spec.v2_owner_id = ""
+    with pytest.raises(m.RouteError, match="no v2 workspace"):
+        m.resolve(spec, v2, {}, "name R001")
