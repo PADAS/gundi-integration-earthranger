@@ -2033,13 +2033,14 @@ async def action_create_event_type(integration: Integration, action_config: Crea
         if action_config.icon:
             # The v2 API reads a type's icon from "icon"; "icon_id" is what it shows back.
             event_type["icon"] = action_config.icon
-        await earth_ranger.post_event_type(event_type, version=VERSION_2_0)
+        created = await earth_ranger.post_event_type(event_type, version=VERSION_2_0)
     return {
         "status": "created",
         "event_type": value,
         "category": action_config.category,
         "geometry_type": action_config.geometry_type.value,
-        "is_active": True,
+        # What EarthRanger says it saved, or what was asked for when it does not say.
+        "is_active": created.get("is_active", True) if isinstance(created, dict) else True,
     }
 
 

@@ -16,8 +16,8 @@ Adds an event type to the EarthRanger site, unless the site already has one with
 ## What it does
 
 1. Looks for an event type with the given `value`, among the v2 event types and the classic (v1) ones.
-2. If one exists, changes nothing and reports it with its category and geometry, so the caller can tell
-   whether it fits.
+2. If one exists, changes nothing and reports it with its category, its geometry and whether it is
+   active, so the caller can tell whether it fits. An inactive event type is found and left inactive.
 3. Otherwise checks that the category exists, and creates the event type through EarthRanger's v2 API.
    An unknown category is refused, with the site's categories listed. Categories are not created.
 
@@ -28,8 +28,12 @@ Adds an event type to the EarthRanger site, unless the site already has one with
 | `status` | `created` or `already_exists`. |
 | `event_type` | The event type's value. |
 | `category` | The category it was created in, or the existing event type's category. |
-| `geometry_type` | `Point` or `Polygon`; the existing event type's geometry when it was found (empty for a classic one). |
+| `geometry_type` | `Point` or `Polygon`; the existing event type's geometry when it was found; empty when EarthRanger does not give one. |
 | `is_active` | `true` for a new event type. For an existing one, whether it is active; empty when EarthRanger does not say. An inactive event type is not activated. |
+
+`is_active` is the event type's own setting. An event type in an inactive category, or in a category
+the EarthRanger account cannot see, is not found at all. The action then tries to create it, and
+EarthRanger refuses the second event type with that value.
 
 The EarthRanger account needs permission to add event types.
 

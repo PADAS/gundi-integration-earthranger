@@ -183,7 +183,32 @@ async def test_classic_event_type_with_the_value_counts_as_existing(site, er_int
     ]
     result = await action_create_event_type(er_integration_v2_provider, CreateEventTypeConfig.parse_obj(WANTED))
     assert (result["status"], result["category"], result["geometry_type"]) == ("already_exists", "monitoring", None)
-    assert result["is_active"] is None  # this listing did not say
+    assert result["is_active"] is None  # a record without the field
+
+
+@pytest.mark.asyncio
+async def test_active_classic_event_type_is_reported_with_what_earthranger_gives(site, er_integration_v2_provider):
+    """EarthRanger's classic listing gives the geometry and the active state."""
+    site.get_event_types.return_value = [
+        {"value": "olmoearth_detection", "category": {"value": "monitoring"}, "geometry_type": "Point",
+         "is_active": True},
+    ]
+    result = await action_create_event_type(er_integration_v2_provider, CreateEventTypeConfig.parse_obj(WANTED))
+    assert result == {
+        "status": "already_exists",
+        "event_type": "olmoearth_detection",
+        "category": "monitoring",
+        "geometry_type": "Point",
+        "is_active": True,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer, active", [({"is_active": False}, False), ({"value": "x"}, True), (None, True)])
+async def test_created_event_type_reports_the_state_earthranger_saved(site, er_integration_v2_provider, answer, active):
+    site.post_event_type.return_value = answer
+    result = await action_create_event_type(er_integration_v2_provider, CreateEventTypeConfig.parse_obj(WANTED))
+    assert (result["status"], result["is_active"]) == ("created", active)
 
 
 @pytest.mark.asyncio
