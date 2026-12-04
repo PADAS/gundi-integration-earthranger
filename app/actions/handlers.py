@@ -1977,7 +1977,8 @@ async def action_create_event_type(integration: Integration, action_config: Crea
     site and needs the event type they arrive as (through Gundi's action
     execute endpoint, with the definition as config overrides). An existing
     event type is never changed: the result reports it as found, with its
-    category and geometry, so the caller can tell whether it fits.
+    category, its geometry and whether it is active, so the caller can tell
+    whether it fits.
     """
     value = action_config.value
     async with _translating_er_client(integration) as earth_ranger:
@@ -2005,6 +2006,9 @@ async def action_create_event_type(integration: Integration, action_config: Crea
                 "event_type": value,
                 "category": _category_slug(existing),
                 "geometry_type": existing.get("geometry_type"),
+                # An inactive type is still found; the caller should know that it
+                # is not usable as it is. None when EarthRanger does not say.
+                "is_active": existing.get("is_active"),
             }
         categories = [
             cat["value"] for cat in _as_list(await earth_ranger.get_event_categories())
@@ -2035,6 +2039,8 @@ async def action_create_event_type(integration: Integration, action_config: Crea
         "event_type": value,
         "category": action_config.category,
         "geometry_type": action_config.geometry_type.value,
+        # As asked for: EarthRanger's answer to the create holds only a link to the type.
+        "is_active": True,
     }
 
 

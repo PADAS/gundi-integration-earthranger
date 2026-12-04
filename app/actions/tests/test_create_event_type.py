@@ -101,6 +101,7 @@ async def test_missing_event_type_is_created(site, er_integration_v2_provider):
         "event_type": "olmoearth_detection",
         "category": "monitoring",
         "geometry_type": "Polygon",
+        "is_active": True,
     }
     (call,) = site.post_event_type.await_args_list
     posted = call.args[0]
@@ -130,6 +131,7 @@ async def test_existing_event_type_is_reported_and_left_alone(site, er_integrati
     site._get.side_effect = None
     site._get.return_value = {
         "value": "olmoearth_detection", "category": "security", "geometry_type": "Point",
+        "is_active": True,
     }
     result = await action_create_event_type(er_integration_v2_provider, CreateEventTypeConfig.parse_obj(WANTED))
     assert result == {
@@ -137,6 +139,7 @@ async def test_existing_event_type_is_reported_and_left_alone(site, er_integrati
         "event_type": "olmoearth_detection",
         "category": "security",
         "geometry_type": "Point",
+        "is_active": True,
     }
     site.post_event_type.assert_not_awaited()
     site.get_event_categories.assert_not_awaited()
@@ -161,6 +164,7 @@ async def test_inactive_event_type_counts_as_existing_and_stays_inactive(site, e
         "event_type": "olmoearth_detection",
         "category": "monitoring",
         "geometry_type": "Polygon",
+        "is_active": False,  # so the caller can say the type needs activating
     }
     site._get.assert_awaited_once_with(
         "activity/eventtypes/olmoearth_detection", base_url=V2_ROOT, params={"include_inactive": True}
@@ -179,6 +183,35 @@ async def test_classic_event_type_with_the_value_counts_as_existing(site, er_int
     ]
     result = await action_create_event_type(er_integration_v2_provider, CreateEventTypeConfig.parse_obj(WANTED))
     assert (result["status"], result["category"], result["geometry_type"]) == ("already_exists", "monitoring", None)
+    assert result["is_active"] is None  # a record without the field
+    site.post_event_type.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_active_classic_event_type_is_reported_with_what_earthranger_gives(site, er_integration_v2_provider):
+    """EarthRanger's classic listing gives the geometry and the active state."""
+    site.get_event_types.return_value = [
+        {"value": "olmoearth_detection", "category": {"value": "monitoring"}, "geometry_type": "Point",
+         "is_active": True},
+    ]
+    result = await action_create_event_type(er_integration_v2_provider, CreateEventTypeConfig.parse_obj(WANTED))
+    assert result == {
+        "status": "already_exists",
+        "event_type": "olmoearth_detection",
+        "category": "monitoring",
+        "geometry_type": "Point",
+        "is_active": True,
+    }
+    site.post_event_type.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_inactive_classic_event_type_is_reported_as_inactive(site, er_integration_v2_provider):
+    site.get_event_types.return_value = [
+        {"value": "olmoearth_detection", "category": {"value": "monitoring"}, "is_active": False},
+    ]
+    result = await action_create_event_type(er_integration_v2_provider, CreateEventTypeConfig.parse_obj(WANTED))
+    assert (result["status"], result["is_active"]) == ("already_exists", False)
     site.post_event_type.assert_not_awaited()
 
 
