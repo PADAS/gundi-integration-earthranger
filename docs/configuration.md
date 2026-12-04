@@ -20,6 +20,18 @@ The ER **base URL** comes from the integration record, not this config.
 |-------|------|---------|-------|
 | `include_subjects_from_subgroups_in_parent` | bool | `True` | Include sub-group subjects when listing a parent group's subjects. |
 
+## `CreateEventTypeConfig` — `create_event_type`
+
+| Field | Type | Default | Notes |
+|-------|------|---------|-------|
+| `value` | string | — | The event type's identifier: lowercase letters, digits and underscores. |
+| `display` | string | — | The name EarthRanger shows. |
+| `category` | string | — | An existing event category. |
+| `geometry_type` | enum: `Point`, `Polygon` | `Point` | How events of this type are located. |
+| `icon` | string | — | An EarthRanger event type icon name. |
+| `default_priority` | int | `0` | `0`, `100`, `200` or `300`. |
+| `form_schema` | object (JSON text in the portal) | no fields | The form as EarthRanger's v2 schema (`json` and `ui`). |
+
 ## `PullEventsConfig` — `pull_events`
 
 | Field | Type | Default | Notes |

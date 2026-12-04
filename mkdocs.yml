@@ -51,6 +51,7 @@ nav:
       - pull_events: actions/pull-events.md
       - pull_observations: actions/pull-observations.md
       - show_permissions: actions/show-permissions.md
+      - create_event_type: actions/create-event-type.md
       - Reference actions: actions/reference-actions.md
   - Data flow: data-flow.md
   - State & scheduling: state-and-scheduling.md

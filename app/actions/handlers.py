@@ -14,7 +14,7 @@ import httpx
 import stamina
 from dateutil import parser as dateutil_parser
 from erclient import AsyncERClient, ERClientException, VERSION_1_0, VERSION_2_0
-from erclient.er_errors import ERClientBadRequest
+from erclient.er_errors import ERClientBadRequest, ERClientNotFound
 from gundi_client_v2.client import GundiClient
 from gundi_core.events import LogLevel
 from gundi_core.schemas.v2 import Integration
@@ -24,7 +24,7 @@ from app.services.state import IntegrationStateManager
 from .core import ReferenceDataResponse, ReferenceOption, action_title
 from .er_schema import er_site_root, fetch_prerendered_event_schema, parse_er_event_schema
 from .configurations import AuthenticateConfig, EventFilterDateField, PullObservationsConfig, PullEventsConfig, \
-    ERAuthenticationType, ShowPermissionsConfig, ListEventTypesQuery, ListEventTypeFieldsQuery, \
+    ERAuthenticationType, ShowPermissionsConfig, CreateEventTypeConfig, ListEventTypesQuery, ListEventTypeFieldsQuery, \
     ListEventFieldValuesQuery, ListEventCategoriesQuery, ListSubjectTypesQuery, ListShareEventTypesQuery, \
     ListSubjectGroupsQuery, ListFeatureGroupsQuery, PreviewEventsShareQuery, PreviewSubjectsShareQuery, \
     SyncEventsConfig, SyncObservationsConfig
@@ -1960,6 +1960,82 @@ async def action_list_event_categories(integration: Integration, action_config: 
     ]
     options.sort(key=lambda o: o.label or o.value)
     return ReferenceDataResponse(options=options, truncated=False).dict()
+
+
+def _category_slug(event_type: dict) -> Optional[str]:
+    """An event type's category slug: v2 gives the slug, v1 a nested record."""
+    category = event_type.get("category")
+    return category.get("value") if isinstance(category, dict) else category
+
+
+@action_title("Create Event Type")
+@activity_logger()
+async def action_create_event_type(integration: Integration, action_config: CreateEventTypeConfig):
+    """Add an event type to the site unless it has one with that value already.
+
+    Run from the portal, or by another integration that sends events to this
+    site and needs the event type they arrive as (through Gundi's action
+    execute endpoint, with the definition as config overrides). An existing
+    event type is never changed: the result reports it as found, with its
+    category and geometry, so the caller can tell whether it fits.
+    """
+    value = action_config.value
+    async with _translating_er_client(integration) as earth_ranger:
+        try:
+            # Asked for directly: without include_inactive EarthRanger answers
+            # 404 for an inactive type, and the client's get_event_type can't
+            # pass it. An inactive type still blocks a second one with its value.
+            existing = await earth_ranger._get(
+                f"activity/eventtypes/{value}",
+                base_url=earth_ranger._api_root(VERSION_2_0),
+                params={"include_inactive": True},
+            )
+        except ERClientNotFound:
+            existing = None
+        if not existing:
+            # The v2 API can't address a classic (v1) event type, and EarthRanger
+            # refuses a second type with the same value.
+            classic = _as_list(await earth_ranger.get_event_types(include_inactive=True))
+            existing = next(
+                (et for et in classic if isinstance(et, dict) and et.get("value") == value), None
+            )
+        if existing:
+            return {
+                "status": "already_exists",
+                "event_type": value,
+                "category": _category_slug(existing),
+                "geometry_type": existing.get("geometry_type"),
+            }
+        categories = [
+            cat["value"] for cat in _as_list(await earth_ranger.get_event_categories())
+            if isinstance(cat, dict) and cat.get("value")
+        ]
+        if action_config.category not in categories:
+            raise IntegrationConfigurationError(
+                f"This site has no event category '{action_config.category}'. "
+                f"Its categories are: {', '.join(sorted(categories))}."
+            )
+        event_type = {
+            "value": value,
+            "display": action_config.display,
+            "category": action_config.category,
+            "geometry_type": action_config.geometry_type.value,
+            "default_priority": action_config.default_priority,
+            "default_state": "active",
+            "is_active": True,
+            # The v2 API takes the form as a JSON document in a string.
+            "schema": json.dumps(action_config.form_schema, indent=4),
+        }
+        if action_config.icon:
+            # The v2 API reads a type's icon from "icon"; "icon_id" is what it shows back.
+            event_type["icon"] = action_config.icon
+        await earth_ranger.post_event_type(event_type, version=VERSION_2_0)
+    return {
+        "status": "created",
+        "event_type": value,
+        "category": action_config.category,
+        "geometry_type": action_config.geometry_type.value,
+    }
 
 
 async def action_list_subject_groups(integration: Integration, action_config: ListSubjectGroupsQuery):
