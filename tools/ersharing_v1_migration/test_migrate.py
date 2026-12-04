@@ -113,11 +113,26 @@ def test_disabled_outbound_in_the_device_group_is_refused():
         m.build_route(route_row("R1"), [dest_row("R1", DEST_A, "kws", "o1")], v1, FakeApi())
 
 
-def test_switch_stored_as_text_is_refused():
-    v1 = fake_v1({"t1": tracks_config("t1", key="kws", subject_additional="true")},
+def test_event_switch_reads_values_like_v1():
+    assert m.event_switch({}, "update_schema") is True
+    assert m.event_switch({"update_schema": "true"}, "update_schema") is True
+    assert m.event_switch({"update_schema": False}, "update_schema") is False
+    assert m.event_switch({"update_schema": None}, "update_schema") is False
+    assert m.event_switch({"update_schema": ""}, "update_schema") is False
+
+
+def test_subject_switch_reads_values_like_v1():
+    assert m.subject_switch({}, "subject_additional") is True
+    assert m.subject_switch({"subject_additional": "true"}, "subject_additional") is True
+    assert m.subject_switch({"subject_additional": " No "}, "subject_additional") is False
+    assert m.subject_switch({"subject_additional": 0}, "subject_additional") is False
+
+
+def test_subject_switch_v1_cannot_read_is_refused():
+    v1 = fake_v1({"t1": tracks_config("t1", key="kws", subject_additional="maybe")},
                  {"o1": {"id": "o1", "type_slug": "earth_ranger", "endpoint": f"https://{DEST_A}/", "token": "d"}},
                  {"dg1": ["o1"]})
-    with pytest.raises(m.RouteError, match="not on/off"):
+    with pytest.raises(m.RouteError, match="can't read"):
         m.build_route(route_row("R1"), [dest_row("R1", DEST_A, "kws", "o1")], v1, FakeApi())
 
 
