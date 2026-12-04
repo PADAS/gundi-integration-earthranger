@@ -29,6 +29,7 @@ Adds an event type to the EarthRanger site, unless the site already has one with
 | `event_type` | The event type's value. |
 | `category` | The category it was created in, or the existing event type's category. |
 | `geometry_type` | `Point` or `Polygon`; the existing event type's geometry when it was found (empty for a classic one). |
+| `is_active` | `true` for a new event type. For an existing one, whether it is active; empty when EarthRanger does not say. An inactive event type is not activated. |
 
 The EarthRanger account needs permission to add event types.
 
