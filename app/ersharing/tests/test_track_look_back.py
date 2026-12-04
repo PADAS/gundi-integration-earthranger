@@ -116,6 +116,15 @@ def test_a_point_shared_long_ago_isnt_sent_again_by_a_marker_from_before_this_ch
     assert not is_new(shared, marker, full_reread=True)
 
 
+
+def test_a_marker_from_before_this_change_still_sends_a_late_point_that_arrived_after_its_last_reread():
+    # The last 12-hour re-read ran at NOW; a point recorded 2 days ago arrived at NOW+2min, and the
+    # NOW+5min short read moved created_since past it without seeing it. The first 72-hour re-read sends it.
+    late = point(NOW - timedelta(days=2), NOW + timedelta(minutes=2))
+    marker = Marker(since=NOW + timedelta(minutes=4), advanced_at=NOW, created_since=NOW + timedelta(minutes=4),
+                    short_reads=[[NOW, NOW - timedelta(hours=12)], [NOW + timedelta(minutes=5), NOW - timedelta(minutes=5)]])
+    assert is_new(late, marker, full_reread=True)
+
 def test_a_late_point_older_than_the_last_window_is_sent_once_it_arrives():
     marker = note_read(advance(None, [point(NOW, NOW)], NOW), NOW, NOW - timedelta(hours=12), full_reread=True)
     run_at = NOW + timedelta(minutes=5)

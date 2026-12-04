@@ -94,8 +94,11 @@ def missed_by_short_read(recorded: datetime, created: datetime, marker: Marker) 
         reread_at, covered_from = marker.reread
         if recorded < covered_from and created < reread_at - CLOCK_SKEW:
             return False
-    elif recorded < marker.since - OVERLAP:
-        return False  # a marker from before re-reads were noted: the window was 12 hours
+    elif recorded < marker.since - OVERLAP and (not marker.short_reads or created < marker.short_reads[0][0] - CLOCK_SKEW):
+        # A marker from before re-reads were noted: the window was 12 hours. Its oldest
+        # remembered read stands in for the last re-read, so a point that arrived after it
+        # is still checked against the short reads below.
+        return False
     for run_at, read_from in marker.short_reads:
         if run_at > created + CLOCK_SKEW:
             return recorded < read_from
