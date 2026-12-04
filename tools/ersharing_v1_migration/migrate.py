@@ -174,13 +174,32 @@ def feature_group_ids(value) -> List[str]:
     return sorted(str(i.get("id") if isinstance(i, dict) else i) for i in (value or []))
 
 
-def strict_bool(state: dict, key: str, default: bool) -> bool:
-    value = state.get(key, default)
-    if value is None:
+def event_switch(state: dict, key: str, default: bool = True) -> bool:
+    """Read an er2er events switch the way v1 does: the raw state value goes into a plain
+    dataclass and is used as `if value:` (cdip-integrations er2er_main.py SyncConfig), so a
+    missing key is the default and any other value counts by Python truthiness ("true" is on)."""
+    return bool(state[key]) if key in state else default
+
+
+# Values pydantic 1.x accepts for a bool field (er2er subject sharing State, pydantic 1.10).
+PYDANTIC_TRUE = {"1", "on", "t", "true", "y", "yes"}
+PYDANTIC_FALSE = {"0", "off", "f", "false", "n", "no"}
+
+
+def subject_switch(state: dict, key: str, default: bool = True) -> bool:
+    """Read an er2er subject sharing switch the way v1 does: its pydantic State parses the
+    value, so "true"/"yes"/1 are on and "false"/"no"/0 are off. Anything else makes v1 fail
+    to load the share, so the route is refused."""
+    if key not in state:
         return default
-    if not isinstance(value, bool):
-        raise RouteError(f"v1 setting {key} is {value!r}, not on/off (this is a wave 2 case)")
-    return value
+    value = state[key]
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str) and value.lower() in PYDANTIC_TRUE | PYDANTIC_FALSE:
+        return value.lower() in PYDANTIC_TRUE   # lowercased only, not trimmed, like pydantic
+    raise RouteError(f"v1 setting {key} is {value!r}, which v1 can't read either")
 
 
 def auth_token(integration: dict) -> Optional[str]:
@@ -309,7 +328,7 @@ def build_route(plan_route: list, plan_dests: List[list], v1: V1, api: Api) -> R
             "event_types": [],
             "area_feature_groups": feature_group_ids(st.get("within_featuregroups")),
             "compatibility": {
-                **{k: strict_bool(st, k, True) for k in EVENT_SWITCHES},
+                **{k: event_switch(st, k) for k in EVENT_SWITCHES},
                 "source_system_value": st.get("source_system_value") or None,
                 "source_system_name": st.get("source_system_name") or None,
             },
@@ -356,7 +375,7 @@ def build_route(plan_route: list, plan_dests: List[list], v1: V1, api: Api) -> R
             # can't read the destination's subject groups, which the removal needs.
             "remove_deleted_subjects": False,
             "compatibility": {
-                "subject_additional": strict_bool(st, "subject_additional", True),
+                "subject_additional": subject_switch(st, "subject_additional"),
                 "src_user": st.get("src_user") or None,
             },
         }

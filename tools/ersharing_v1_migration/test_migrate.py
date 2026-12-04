@@ -114,11 +114,39 @@ def test_disabled_outbound_in_the_device_group_is_refused():
         m.build_route(route_row("R1"), [dest_row("R1", DEST_A, "kws", "o1")], v1, FakeApi())
 
 
-def test_switch_stored_as_text_is_refused():
-    v1 = fake_v1({"t1": tracks_config("t1", key="kws", subject_additional="true")},
+def test_event_switch_reads_values_like_v1():
+    assert m.event_switch({}, "update_schema") is True
+    assert m.event_switch({"update_schema": "true"}, "update_schema") is True
+    assert m.event_switch({"update_schema": False}, "update_schema") is False
+    assert m.event_switch({"update_schema": None}, "update_schema") is False
+    assert m.event_switch({"update_schema": ""}, "update_schema") is False
+
+
+def test_subject_switch_reads_values_like_v1():
+    assert m.subject_switch({}, "subject_additional") is True
+    assert m.subject_switch({"subject_additional": "true"}, "subject_additional") is True
+    assert m.subject_switch({"subject_additional": "No"}, "subject_additional") is False
+    assert m.subject_switch({"subject_additional": 0}, "subject_additional") is False
+    with pytest.raises(m.RouteError, match="can't read"):
+        m.subject_switch({"subject_additional": " no "}, "subject_additional")
+    with pytest.raises(m.RouteError, match="can't read"):
+        m.subject_switch({"subject_additional": None}, "subject_additional")
+
+
+def test_event_text_switch_is_on_in_v2():
+    events = {"id": "e1", "endpoint": f"https://{SRC}/api/v1.0", "owner": OWNER, "token": "src-token",
+              "state": {"dest_endpoint": f"https://{DEST_A}/api/v1.0", "dest_token": "dest-tok", "update_schema": "true"}}
+    v1 = fake_v1({"e1": events}, {}, {})
+    row = route_row("R1", events="yes", tracks="no", event_ids="e1", track_ids="")
+    spec = m.build_route(row, [dest_row("R1", DEST_A)], v1, FakeApi())
+    assert spec.sync_events["compatibility"]["update_schema"] is True
+
+
+def test_subject_switch_v1_cannot_read_is_refused():
+    v1 = fake_v1({"t1": tracks_config("t1", key="kws", subject_additional="maybe")},
                  {"o1": {"id": "o1", "type_slug": "earth_ranger", "endpoint": f"https://{DEST_A}/", "token": "d"}},
                  {"dg1": ["o1"]})
-    with pytest.raises(m.RouteError, match="not on/off"):
+    with pytest.raises(m.RouteError, match="can't read"):
         m.build_route(route_row("R1"), [dest_row("R1", DEST_A, "kws", "o1")], v1, FakeApi())
 
 

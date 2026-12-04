@@ -95,7 +95,12 @@ if any token or password read from v1 still appears in the record.
   or if v2 would send a different key than v1. For example, v2 trims spaces from
   the key.
 - **Data v2 can't hold:** a route is refused if one destination would need two
-  tokens, or if a setting is stored as text instead of on/off.
+  tokens.
+- **Switches:** on/off settings are read the way v1 reads them. For events, any
+  filled-in value counts as on (the text "true" is on), and a missing one is on.
+  For tracks, v1's yes/no spellings are read (true/false, yes/no, on/off, t/f,
+  y/n, 1/0, in any case but without spaces); a route with any other value is
+  refused, because v1 can't read it either.
 - **Destination reuse:** a destination is reused only when it's an EarthRanger
   integration at the same site, with the same owner and the same token. Several
   routes in one run share a destination created earlier in that run.
