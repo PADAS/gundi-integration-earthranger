@@ -108,6 +108,9 @@ if any token or password read from v1 still appears in the record.
   For tracks, v1's yes/no spellings are read (true/false, yes/no, on/off, t/f,
   y/n, 1/0, in any case but without spaces); a route with any other value is
   refused, because v1 can't read it either.
+- **Late track points:** v1's `look_back_window_hours` becomes the share's
+  "look back for late track points" setting (12 when v1 has none). A route that
+  looks back more than 30 days in v1 is refused, because v2 takes 1 hour to 30 days.
 - **Destination reuse:** a destination is reused only when it's an EarthRanger
   integration at the same site, in the same workspace and with the same token. Several
   routes in one run share a destination created earlier in that run.

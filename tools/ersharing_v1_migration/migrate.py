@@ -191,6 +191,20 @@ PYDANTIC_TRUE = {"1", "on", "t", "true", "y", "yes"}
 PYDANTIC_FALSE = {"0", "off", "f", "false", "n", "no"}
 
 
+V1_LOOK_BACK_HOURS = 12  # v1's default, the same as v2's
+MAX_LOOK_BACK_HOURS = 24 * 30  # the most v2 accepts
+
+
+def track_look_back(state: dict) -> int:
+    """v1 re-reads tracks this many hours back on every run; v2 does it once an hour."""
+    hours = state.get("look_back_window_hours", V1_LOOK_BACK_HOURS)
+    if isinstance(hours, bool) or not isinstance(hours, int):
+        raise RouteError(f"v1 look_back_window_hours is {hours!r}, not a whole number of hours")
+    if not 1 <= hours <= MAX_LOOK_BACK_HOURS:
+        raise RouteError(f"v1 looks back {hours} hours for late track points; v2 takes 1 to {MAX_LOOK_BACK_HOURS}")
+    return hours
+
+
 def subject_switch(state: dict, key: str, default: bool = True) -> bool:
     """Read an er2er subject sharing switch the way v1 does: its pydantic State parses the
     value, so "true"/"yes"/1 are on and "false"/"no"/0 are off. Anything else makes v1 fail
@@ -383,6 +397,7 @@ def build_route(plan_route: list, plan_dests: List[list], v1: V1, api: Api) -> R
             "compatibility": {
                 "subject_additional": subject_switch(st, "subject_additional"),
                 "src_user": st.get("src_user") or None,
+                "track_look_back_hours": track_look_back(st),
             },
         }
         if sync_observations is not None and sync_observations != settings:
