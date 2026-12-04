@@ -32,8 +32,9 @@ Adds an event type to the EarthRanger site, unless the site already has one with
 | `is_active` | `true` for a new event type. For an existing one, whether it is active; empty when EarthRanger does not say. An inactive event type is not activated. |
 
 `is_active` is the event type's own setting. An event type in an inactive category, or in a category
-the EarthRanger account cannot see, is not found at all. The action then tries to create it, and
-EarthRanger refuses the second event type with that value.
+the EarthRanger account cannot see, is not found at all. The action then stops because the category
+is not available, or tries to create the event type and EarthRanger refuses the second one with that
+value.
 
 The EarthRanger account needs permission to add event types.
 

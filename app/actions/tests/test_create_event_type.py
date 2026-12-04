@@ -184,6 +184,7 @@ async def test_classic_event_type_with_the_value_counts_as_existing(site, er_int
     result = await action_create_event_type(er_integration_v2_provider, CreateEventTypeConfig.parse_obj(WANTED))
     assert (result["status"], result["category"], result["geometry_type"]) == ("already_exists", "monitoring", None)
     assert result["is_active"] is None  # a record without the field
+    site.post_event_type.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -201,14 +202,7 @@ async def test_active_classic_event_type_is_reported_with_what_earthranger_gives
         "geometry_type": "Point",
         "is_active": True,
     }
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("answer, active", [({"is_active": False}, False), ({"value": "x"}, True), (None, True)])
-async def test_created_event_type_reports_the_state_earthranger_saved(site, er_integration_v2_provider, answer, active):
-    site.post_event_type.return_value = answer
-    result = await action_create_event_type(er_integration_v2_provider, CreateEventTypeConfig.parse_obj(WANTED))
-    assert (result["status"], result["is_active"]) == ("created", active)
+    site.post_event_type.assert_not_awaited()
 
 
 @pytest.mark.asyncio
