@@ -26,6 +26,10 @@ DEFAULT_TOKEN_FILE = os.path.expanduser("~/.config/gundi/portal-token-prod")
 DEFAULT_PLAN = os.path.join(HERE, "plan.json")
 DEFAULT_MAPPING = os.path.join(HERE, "mapping.json")
 DEV_TEST_MAPPING = os.path.join(HERE, "mapping-dev-test.json")
+# Gundi prod workspace "ER2ER Sharing". Every migrated source, route and destination is owned by it,
+# so no customer org can read a destination token of a site it doesn't belong to. Support moves
+# routes to other workspaces from there.
+ER2ER_WORKSPACE_ID = "bc51b450-f5db-450a-a471-18e986e7ec6b"
 
 ER_TYPE = "earth_ranger"
 AUTH, SYNC_EVENTS, SYNC_OBSERVATIONS = "auth", "sync_events", "sync_observations"
@@ -159,7 +163,8 @@ def v1_origin_item(config: dict, api_base: str, destinations: Optional[List[dict
                                            "login", "password", "token", "default_devicegroup")}
     settings["state"] = {k: v for k, v in (config.get("state") or {}).items() if k not in V1_RUN_STATUS_KEYS}
     if destinations is not None:
-        settings["destinations"] = [{k: o.get(k) for k in ("id", "name", "endpoint", "token")} for o in destinations]
+        settings["destinations"] = [{k: o.get(k) for k in ("id", "name", "owner", "endpoint", "token")}
+                                    for o in destinations]
     return {
         "inbound_id": config["id"],
         "name": config.get("name"),
@@ -242,6 +247,7 @@ class RouteSpec:
     sync_events: Optional[dict]
     sync_observations: Optional[dict]
     name: str = ""
+    v2_owner_id: str = ""                   # the v2 workspace that owns what this route creates
     # resolved
     source_v2_id: Optional[str] = None
     source_action: str = ""                 # "create" | "exists" | "resume"
@@ -503,11 +509,13 @@ def resolve(spec: RouteSpec, v2: V2, mapping: dict, name: str) -> None:
     # Source: only an integration this migration made (same name, site, owner) counts as this
     # route. Another EarthRanger connection of the owner at the site is never reused: its route
     # may already have destinations that would start getting this share's data.
-    existing = [i for i in v2.er_integrations(spec.source_host, spec.owner_id) if i.get("name") == spec.name]
+    if not spec.v2_owner_id:
+        raise RouteError("no v2 workspace set for this route")
+    existing = [i for i in v2.er_integrations(spec.source_host, spec.v2_owner_id) if i.get("name") == spec.name]
     done = mapping.get("routes", {}).get(spec.route_id)
     if done and not existing:
         raise RouteError(f"mapping file says this route was created as {done.get('source_integration_id')}, "
-                         "but no such integration is in v2 now")
+                         f"but it isn't in v2 under workspace {spec.v2_owner_id}")
     if existing:
         src = existing[0]
         if done and done.get("source_integration_id") != src["id"]:
@@ -528,15 +536,15 @@ def resolve(spec: RouteSpec, v2: V2, mapping: dict, name: str) -> None:
         if v2.name_taken(spec.name):
             raise RouteError(f"another integration is already called {spec.name!r}")
 
-    # Destinations: the owner's EarthRanger integration at that site with the same token.
+    # Destinations: the workspace's EarthRanger integration at that site with the same token.
     for d in spec.dests.values():
-        same = [i for i in v2.er_integrations(d.host, spec.owner_id) if auth_token(i) == d.token]
+        same = [i for i in v2.er_integrations(d.host, spec.v2_owner_id) if auth_token(i) == d.token]
         if same:
             d.v2_id, d.v2_name, d.v2_action = same[0]["id"], same[0].get("name"), "reuse"
             if same[0].get("enabled") is False:
                 d.v2_action = "reuse (disabled in v2: the runner skips it until it's turned on)"
             continue
-        key = (d.host, spec.owner_id, d.token)
+        key = (d.host, spec.v2_owner_id, d.token)
         if key in v2.planned_dests:
             first = v2.planned_dests[key]
             d.v2_id, d.v2_name, d.v2_action = first.v2_id, first.v2_name, "reuse (created earlier in this run)"
@@ -638,7 +646,8 @@ def describe(spec: RouteSpec, v2: V2) -> str:
     def ident(x):
         return x or "<new>"
 
-    lines = [f"=== {spec.route_id}  wave {spec.wave}  {spec.source_host}  owner {spec.owner_name} ({spec.owner_id})"]
+    lines = [f"=== {spec.route_id}  wave {spec.wave}  {spec.source_host}  v1 owner {spec.owner_name} ({spec.owner_id})",
+             f"  v2 workspace: {spec.v2_owner_id}"]
     lines.append(f"  v1 events configs: {', '.join(spec.event_ids) or '-'}")
     lines.append(f"  v1 tracks configs: {', '.join(spec.track_ids) or '-'}")
     status = {"create": "CREATE", "exists": "EXISTS, skip", "resume": "RESUME (exists, route not finished)"}
@@ -677,14 +686,14 @@ def apply_route(spec: RouteSpec, v2: V2, mapping: dict, mapping_path: str) -> No
     api = v2.api
     for d in spec.dests.values():
         # A destination planned as new may have been made by an earlier route of this run.
-        first = v2.planned_dests.get((d.host, spec.owner_id, d.token))
+        first = v2.planned_dests.get((d.host, spec.v2_owner_id, d.token))
         if not d.v2_id and first is not None and first.v2_id:
             d.v2_id = first.v2_id
         if d.v2_id:
             continue
         created = api.post("/v2/integrations/", {
             "name": d.v2_name, "base_url": f"https://{d.host}/", "enabled": True, "type": v2.type_id,
-            "owner": spec.owner_id, "create_default_route": False, "create_configurations": False,
+            "owner": spec.v2_owner_id, "create_default_route": False, "create_configurations": False,
             "configurations": [{"action": v2.actions[AUTH], "data": {"authentication_type": "token", "token": d.token}}],
         })
         d.v2_id = created["id"]
@@ -692,7 +701,7 @@ def apply_route(spec: RouteSpec, v2: V2, mapping: dict, mapping_path: str) -> No
         # Later routes in this run reuse it.
         if first is not None:
             first.v2_id = d.v2_id
-        v2._by_host_owner.pop((d.host, spec.owner_id), None)
+        v2._by_host_owner.pop((d.host, spec.v2_owner_id), None)
 
     if spec.source_action == "create":
         migrated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -707,7 +716,7 @@ def apply_route(spec: RouteSpec, v2: V2, mapping: dict, mapping_path: str) -> No
         try:
             created = api.post("/v2/integrations/", {
                 "name": spec.name, "base_url": f"https://{spec.source_host}/", "enabled": False,
-                "type": v2.type_id, "owner": spec.owner_id, "create_default_route": True,
+                "type": v2.type_id, "owner": spec.v2_owner_id, "create_default_route": True,
                 "create_configurations": False, "configurations": configurations,
             })
         except ApiError as e:
@@ -751,7 +760,7 @@ def apply_route(spec: RouteSpec, v2: V2, mapping: dict, mapping_path: str) -> No
 
 def record(spec: RouteSpec, mapping: dict, path: str) -> None:
     entry = {
-        "source_host": spec.source_host, "owner_id": spec.owner_id,
+        "source_host": spec.source_host, "owner_id": spec.owner_id, "v2_owner_id": spec.v2_owner_id,
         "source_integration_id": spec.source_v2_id, "connection_id": spec.source_v2_id,
         "route_id": spec.v2_route_id, "name": spec.name,
         "destinations": {d.host: d.v2_id for d in spec.dests.values()},
@@ -838,6 +847,8 @@ def main(argv=None) -> int:
     p.add_argument("--mapping", default=DEFAULT_MAPPING, help="v1 -> v2 id mapping file, written by --apply")
     p.add_argument("--api", default=DEFAULT_API, help="Gundi API the v2 routes are written to")
     p.add_argument("--token-file", default=DEFAULT_TOKEN_FILE, help="portal bearer token for --api")
+    p.add_argument("--workspace", default=ER2ER_WORKSPACE_ID, metavar="ORG_ID",
+                   help="v2 workspace that owns every migrated source, route and destination")
     test = p.add_argument_group("test run in another Gundi environment (never prod)")
     test.add_argument("--dev-test-org", metavar="ORG_ID",
                       help="read v1 from --v1-api, write to --api as this organization, with placeholder tokens")
@@ -890,6 +901,7 @@ def main(argv=None) -> int:
             spec = build_route(r, dests_by_route.get(r[R_ID], []), v1, v1_api)
             if args.dev_test_org:
                 make_dev_test(spec, args.dev_test_org, test_owner_name)
+            spec.v2_owner_id = args.dev_test_org or args.workspace
             resolve(spec, v2, mapping, names[r[R_ID]])
             print(describe(spec, v2))
             ready.append(spec)

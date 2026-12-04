@@ -51,10 +51,17 @@ python3 migrate.py --route R073 --apply
 It prints the dry run first. Then it asks you to type `apply <count> to <api host>`
 before it writes anything.
 
+Everything a route creates (source, route and destinations) is owned by the
+"ER2ER Sharing" workspace (`--workspace`, default `ER2ER_WORKSPACE_ID`), not by
+the org that owns the share in v1. That way no customer org can read the token
+of a destination site it doesn't belong to. Support moves routes to other
+workspaces from there. The v1 owner of the share and of each destination is kept
+in the v1 origin record and in the destination's name.
+
 For each route it:
 
 1. Creates any missing destinations: `earth_ranger` integrations at the destination
-   site, owned by the route owner, with the v1 token.
+   site, owned by the workspace, with the v1 token.
 2. Creates the source integration with its default route. The integration is off
    (`enabled: false`), and `run_on_schedule` is off on both sync actions.
 3. Adds the destinations to the route. For tracks, it also sets each destination's
@@ -71,8 +78,8 @@ into the route. The portal shows it as "Gundi v1 origin". Each item has:
 - `inbound_id`, `name` and `type_slug` of the v1 config
 - `url`: its v1 page, `<api>/integrations/inboundconfigurations/<id>/edit`
 - `migrated_at`: when the route was written (empty in the dry run)
-- `settings`: the whole v1 config as it was at migration. For tracks, this includes
-  the device group's destinations. Run status (`error`, `warning`, `last_run`,
+- `settings`: the whole v1 config as it was at migration, including its v1 `owner`.
+  For tracks, this includes the device group's destinations, each with its v1 `owner`. Run status (`error`, `warning`, `last_run`,
   `last_successful_run`, `versions_mismatch`, `v1_restricted_skipped`) is left
   out.
 
@@ -99,10 +106,10 @@ if any token or password read from v1 still appears in the record.
   y/n, 1/0, in any case but without spaces); a route with any other value is
   refused, because v1 can't read it either.
 - **Destination reuse:** a destination is reused only when it's an EarthRanger
-  integration at the same site, with the same owner and the same token. Several
+  integration at the same site, in the same workspace and with the same token. Several
   routes in one run share a destination created earlier in that run.
 - **Destination names:** v2 names are unique per integration type, so a new
-  destination is named `<site> - ER Sharing destination (<owner>)` only while no
+  destination is named `<site> - ER Sharing destination (<v1 owner>)` only while no
   other EarthRanger integration uses that name. Otherwise it gets the plan route id
   as a suffix, for example a second destination at the same site with another token.
   The route is refused when both names are taken.
@@ -110,7 +117,7 @@ if any token or password read from v1 still appears in the record.
   by this script counts as done, or gets finished, only while its own route is the
   only route it's in.
 - **Source reuse:** the source integration is matched only by the name this script
-  gives it, so another connection of the owner is never reused. Reusing one would
+  gives it, so another connection in the workspace is never reused. Reusing one would
   start sending this share's data to that connection's existing destinations.
 - **Safe to re-run:** a route that's already complete is skipped. A route left
   half-done (integration created, no destinations yet) is finished on the next run.
