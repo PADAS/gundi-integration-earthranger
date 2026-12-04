@@ -313,6 +313,17 @@ def test_source_settings_must_match_v1_apart_from_schedule():
         m.check_source_settings(spec, saved_source(subject_groups=[]))
 
 
+
+def test_a_source_saved_before_the_look_back_setting_matches_the_12_hour_default():
+    spec = planned_route("R001", FakeV2(FakeApi()))
+    spec.sync_observations = {"run_on_schedule": False,
+                              "compatibility": {"subject_additional": True, "track_look_back_hours": 12}}
+    m.check_source_settings(spec, saved_source(compatibility={"subject_additional": True}))
+    m.check_source_settings(spec, saved_source(compatibility={"subject_additional": True, "track_look_back_hours": None}))
+    spec.sync_observations["compatibility"]["track_look_back_hours"] = 48
+    with pytest.raises(m.RouteError, match="differ from v1"):
+        m.check_source_settings(spec, saved_source(compatibility={"subject_additional": True}))
+
 def test_half_done_route_is_finished_only_while_its_source_is_off(tmp_path):
     api = FakeApi()
     v2 = FakeV2(api)

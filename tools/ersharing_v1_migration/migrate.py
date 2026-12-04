@@ -590,6 +590,18 @@ def saved_sync_settings(integration: dict) -> Dict[str, dict]:
 _NOT_COMPARED = ("run_on_schedule", "start_from", "v1_origin")
 
 
+def _comparable(action: str, settings: dict) -> dict:
+    """Settings as compared with v1. For tracks, a missing or empty look-back is the
+    12-hour default: routes written before the setting existed don't hold it."""
+    out = {k: v for k, v in settings.items() if k not in _NOT_COMPARED}
+    if action == SYNC_OBSERVATIONS:
+        compatibility = dict(out.get("compatibility") or {})
+        if compatibility.get("track_look_back_hours") is None:
+            compatibility["track_look_back_hours"] = V1_LOOK_BACK_HOURS
+        out["compatibility"] = compatibility
+    return out
+
+
 def check_source_settings(spec: RouteSpec, src: dict) -> None:
     """A source made by an earlier run must hold the sync settings v1 has now."""
     saved = saved_sync_settings(src)
@@ -599,8 +611,7 @@ def check_source_settings(spec: RouteSpec, src: dict) -> None:
             raise RouteError(f"v2 integration {src['id']} has {action} settings, but v1 no longer shares that data")
         if want is not None and have is None:
             raise RouteError(f"v2 integration {src['id']} has no {action} settings")
-        if want is not None and ({k: v for k, v in have.items() if k not in _NOT_COMPARED}
-                                 != {k: v for k, v in want.items() if k not in _NOT_COMPARED}):
+        if want is not None and _comparable(action, have) != _comparable(action, want):
             raise RouteError(f"v2 integration {src['id']} has {action} settings that differ from v1 now")
 
 
