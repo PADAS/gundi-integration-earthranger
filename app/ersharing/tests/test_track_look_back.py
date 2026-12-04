@@ -140,3 +140,50 @@ async def test_the_next_hourly_reread_asks_only_for_points_that_arrived_since_an
     assert [p["recorded_at"] for _, batch in dest.sharing_posts for p in batch] == [late["recorded_at"]]
     marker = await state.get_marker(OBSERVATIONS_ACTION, "d1:subject:s1")
     assert marker.reread == [NOW, NOW - timedelta(hours=72)]
+
+
+# --- A longer look-back never sends a point again --------------------------------------------
+
+def test_a_point_shared_long_ago_isnt_sent_again_when_the_look_back_grows():
+    shared = point(NOW - timedelta(days=2), NOW - timedelta(days=2))
+    marker = advance(advance(None, [shared], NOW - timedelta(days=2)), [point(NOW, NOW)], NOW)
+    marker = note_read(marker, NOW, NOW - timedelta(hours=12), full_reread=True)
+    run_at = NOW + timedelta(minutes=5)
+    marker = note_read(marker, run_at, NOW - SHORT_OVERLAP, full_reread=False)
+    assert not is_new(shared, marker, full_reread=True)
+
+
+def test_a_point_shared_long_ago_isnt_sent_again_by_a_marker_from_before_this_change():
+    shared = point(NOW - timedelta(days=2), NOW - timedelta(days=2))
+    marker = Marker(since=NOW, advanced_at=NOW, created_since=NOW,
+                    short_reads=[[NOW, NOW - timedelta(hours=12)], [NOW + timedelta(minutes=5), NOW]])
+    assert not is_new(shared, marker, full_reread=True)
+
+
+def test_a_late_point_older_than_the_last_window_is_sent_once_it_arrives():
+    marker = note_read(advance(None, [point(NOW, NOW)], NOW), NOW, NOW - timedelta(hours=12), full_reread=True)
+    run_at = NOW + timedelta(minutes=5)
+    fresh = point(run_at, run_at)
+    late = point(NOW - timedelta(days=2), NOW + timedelta(minutes=2))
+    marker = note_read(advance(marker, [fresh], run_at), run_at, NOW - SHORT_OVERLAP, full_reread=False)
+    assert is_new(late, marker, full_reread=True)
+
+
+@pytest.mark.asyncio
+async def test_growing_the_look_back_sends_only_new_arrivals(setting):
+    state, source, dest = setting
+    last_reread = NOW - timedelta(hours=1)
+    await state.set_marker(OBSERVATIONS_ACTION, "d1:subject:s1", Marker(
+        since=NOW, advanced_at=NOW, created_since=NOW,
+        short_reads=[[last_reread, NOW - timedelta(hours=13)], [NOW - timedelta(minutes=5), NOW - timedelta(minutes=10)]],
+        reread=[last_reread, NOW - timedelta(hours=13)]))
+    await state.once_per(OBSERVATIONS_ACTION, "d1:details-check:s1", 3600)
+    shared = make_observation("src-1", (NOW - timedelta(days=2)).isoformat(),
+                              created_at=(NOW - timedelta(days=2)).isoformat())
+    late = make_observation("src-1", (NOW - timedelta(days=2, hours=1)).isoformat(),
+                            created_at=(NOW - timedelta(minutes=30)).isoformat())
+    source.observations = {"s1": [late, shared]}
+    settings = observation_settings(SOURCE_URL, config(track_look_back_hours=72))  # was 12
+    await share(source, dest, state, settings, NOW)
+    assert source.calls_to("get_observations") == [("s1", NOW - timedelta(hours=72), None)]  # whole window
+    assert [p["recorded_at"] for _, batch in dest.sharing_posts for p in batch] == [late["recorded_at"]]
