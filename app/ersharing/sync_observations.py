@@ -20,8 +20,8 @@ from .gundi_sources import GundiSources
 from .modes import observation_settings
 from .naming import site_host
 from .observations import (
-    add_lineage, advance, build_payload, has_valid_location, in_assignment, is_new, note_read, parse_assignments,
-    passed_through, point_batches, read_start, OVERLAP, SHORT_OVERLAP,
+    add_lineage, advance, build_payload, has_valid_location, in_assignment, is_new, note_read,
+    parse_assignments, passed_through, point_batches, read_start, SHORT_OVERLAP,
 )
 from .reporting import DestinationReport, is_stalled, log_overlap, log_skipped_destinations, names, publish_report, say
 from .state import OBSERVATIONS_ACTION, Marker, ShareState
@@ -297,7 +297,7 @@ async def _share_subject(source, sites, reports, freshest, state, share, area, a
     full_reread = await state.once_per(OBSERVATIONS_ACTION, f"reread:{subject_id}", FULL_REREAD_EVERY_SECONDS)
     start = read_start(list(markers.values()),
                        max(parse_dt(share.start_from), backfill_from) if share.start_from else backfill_from,
-                       OVERLAP if full_reread else SHORT_OVERLAP)
+                       share.look_back if full_reread else SHORT_OVERLAP)
     try:
         observations = await source.get_observations(subject_id, start)
     except IntegrationError as e:
@@ -365,9 +365,10 @@ async def _share_subject(source, sites, reports, freshest, state, share, area, a
             shared_devices.update(str(o["source"]) for o in batch if o.get("source"))
             marker = advance(marker, batch, now, keep_created=True)
             await state.set_marker(OBSERVATIONS_ACTION, key, marker)
-        if complete and observations:
+        if complete and (observations or (full_reread and marker is not None)):
             # Points that will never be shared (filtered out) still move the marker, so they aren't re-read.
-            moved = note_read(advance(marker, observations, now), now, start, full_reread)
+            # A full re-read that found nothing new is noted too, so the resend guard knows what it covered.
+            moved = note_read(advance(marker, observations, now) if observations else marker, now, start, full_reread)
             if moved != marker:
                 marker = moved
                 await state.set_marker(OBSERVATIONS_ACTION, key, marker)

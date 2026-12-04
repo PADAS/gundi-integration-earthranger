@@ -150,6 +150,31 @@ def test_subject_switch_v1_cannot_read_is_refused():
         m.build_route(route_row("R1"), [dest_row("R1", DEST_A, "kws", "o1")], v1, FakeApi())
 
 
+def test_track_look_back_is_v1s():
+    assert m.track_look_back({}) == 12
+    assert m.track_look_back({"look_back_window_hours": 168}) == 168
+    assert m.track_look_back({"look_back_window_hours": 720}) == 720
+    for bad in (0, 721, 26000, "24", 24.5, None, True):
+        with pytest.raises(m.RouteError):
+            m.track_look_back({"look_back_window_hours": bad})
+
+
+def test_tracks_get_v1s_look_back():
+    v1 = fake_v1({"t1": tracks_config("t1", key="kws", look_back_window_hours=48)},
+                 {"o1": {"id": "o1", "type_slug": "earth_ranger", "endpoint": f"https://{DEST_A}/", "token": "d"}},
+                 {"dg1": ["o1"]})
+    spec = m.build_route(route_row("R1"), [dest_row("R1", DEST_A, "kws", "o1")], v1, FakeApi())
+    assert spec.sync_observations["compatibility"]["track_look_back_hours"] == 48
+
+
+def test_a_look_back_longer_than_v2_takes_is_refused():
+    v1 = fake_v1({"t1": tracks_config("t1", key="kws", look_back_window_hours=2190)},
+                 {"o1": {"id": "o1", "type_slug": "earth_ranger", "endpoint": f"https://{DEST_A}/", "token": "d"}},
+                 {"dg1": ["o1"]})
+    with pytest.raises(m.RouteError, match="2190 hours"):
+        m.build_route(route_row("R1"), [dest_row("R1", DEST_A, "kws", "o1")], v1, FakeApi())
+
+
 # ---- choosing routes
 
 PLAN = {"routes": [route_row("R001", track_ids="t1"), route_row("R002", wave=3, track_ids="t2")], "dests": []}
@@ -287,6 +312,17 @@ def test_source_settings_must_match_v1_apart_from_schedule():
     with pytest.raises(m.RouteError, match="no sync_events settings"):
         m.check_source_settings(spec, saved_source(subject_groups=[]))
 
+
+
+def test_a_source_saved_before_the_look_back_setting_matches_the_12_hour_default():
+    spec = planned_route("R001", FakeV2(FakeApi()))
+    spec.sync_observations = {"run_on_schedule": False,
+                              "compatibility": {"subject_additional": True, "track_look_back_hours": 12}}
+    m.check_source_settings(spec, saved_source(compatibility={"subject_additional": True}))
+    m.check_source_settings(spec, saved_source(compatibility={"subject_additional": True, "track_look_back_hours": None}))
+    spec.sync_observations["compatibility"]["track_look_back_hours"] = 48
+    with pytest.raises(m.RouteError, match="differ from v1"):
+        m.check_source_settings(spec, saved_source(compatibility={"subject_additional": True}))
 
 def test_half_done_route_is_finished_only_while_its_source_is_off(tmp_path):
     api = FakeApi()
