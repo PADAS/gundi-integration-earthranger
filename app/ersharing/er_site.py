@@ -367,8 +367,7 @@ class ERSite:
     async def get_subject_sources(self, subject_id: str) -> List[dict]:
         return _results(await self._call(lambda: self._client.get_subject_sources(subject_id)))
 
-    async def get_observations(self, subject_id: str, start: datetime,
-                               created_after: Optional[datetime] = None) -> List[dict]:
+    async def get_observations(self, subject_id: str, start: datetime) -> List[dict]:
         # Paged here rather than through erclient, which copies the next page's cursor
         # without decoding it, so a cursor with escaped characters reaches ER encoded twice
         # and is refused as "Invalid cursor". filter=0 leaves out points flagged as excluded.
@@ -376,9 +375,6 @@ class ERSite:
             "subject_id": subject_id, "since": start.isoformat(), "filter": "0",
             "include_details": "true", "page_size": OBSERVATIONS_PAGE_SIZE, "use_cursor": "true",
         }
-        if created_after is not None:
-            # Only points that reached the site since then; ER filters on its created_at index.
-            params["created_after"] = created_after.isoformat()
         out = []
         while True:
             data = await self._call(lambda: self._client._get("observations", params=params))

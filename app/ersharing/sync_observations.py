@@ -20,7 +20,7 @@ from .gundi_sources import GundiSources
 from .modes import observation_settings
 from .naming import site_host
 from .observations import (
-    add_lineage, advance, arrived_since, build_payload, has_valid_location, in_assignment, is_new, note_read,
+    add_lineage, advance, build_payload, has_valid_location, in_assignment, is_new, note_read,
     parse_assignments, passed_through, point_batches, read_start, SHORT_OVERLAP,
 )
 from .reporting import DestinationReport, is_stalled, log_overlap, log_skipped_destinations, names, publish_report, say
@@ -298,9 +298,8 @@ async def _share_subject(source, sites, reports, freshest, state, share, area, a
     start = read_start(list(markers.values()),
                        max(parse_dt(share.start_from), backfill_from) if share.start_from else backfill_from,
                        share.look_back if full_reread else SHORT_OVERLAP)
-    arrived = arrived_since(list(markers.values()), start) if full_reread else None
     try:
-        observations = await source.get_observations(subject_id, start, created_after=arrived)
+        observations = await source.get_observations(subject_id, start)
     except IntegrationError as e:
         return _source_failed(e, sites, reports, label)
 
@@ -368,7 +367,7 @@ async def _share_subject(source, sites, reports, freshest, state, share, area, a
             await state.set_marker(OBSERVATIONS_ACTION, key, marker)
         if complete and (observations or (full_reread and marker is not None)):
             # Points that will never be shared (filtered out) still move the marker, so they aren't re-read.
-            # A full re-read that found nothing new is noted too: the next one reads only what arrives after it.
+            # A full re-read that found nothing new is noted too, so the resend guard knows what it covered.
             moved = note_read(advance(marker, observations, now) if observations else marker, now, start, full_reread)
             if moved != marker:
                 marker = moved

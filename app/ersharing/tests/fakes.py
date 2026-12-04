@@ -295,12 +295,10 @@ class FakeSite:
         self._hit("get_subject_sources", subject_id)
         return copy.deepcopy(self.subject_sources.get(subject_id, []))
 
-    async def get_observations(self, subject_id, start, created_after=None):
-        self._hit("get_observations", subject_id, start, created_after)
+    async def get_observations(self, subject_id, start):
+        self._hit("get_observations", subject_id, start)
         return sorted(
-            (copy.deepcopy(o) for o in self.observations.get(subject_id, [])
-             if parse_dt(o["recorded_at"]) >= start
-             and (created_after is None or o.get("created_at") is None or parse_dt(o["created_at"]) >= created_after)),
+            (copy.deepcopy(o) for o in self.observations.get(subject_id, []) if parse_dt(o["recorded_at"]) >= start),
             key=lambda o: parse_dt(o["recorded_at"]),
         )
 

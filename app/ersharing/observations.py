@@ -118,19 +118,6 @@ def read_start(markers: List[Optional[Marker]], fallback: datetime, overlap: tim
     return min(starts)
 
 
-def arrived_since(markers: List[Optional[Marker]], read_from: datetime) -> Optional[datetime]:
-    """Where a full re-read can start on arrival (created_at) time. The last full re-read of
-    every destination already saw the points that reached the source before it ran, back to
-    where it started reading, so only points that arrived since then are fetched. None, and
-    the whole window is read, when a destination has no full re-read yet or this read reaches
-    further back than its last one (a new destination, or a longer look-back)."""
-    if not markers or any(m is None or not m.reread for m in markers):
-        return None
-    if any(read_from < m.reread[1] for m in markers):
-        return None
-    return min(m.reread[0] for m in markers) - CLOCK_SKEW
-
-
 def advance(marker: Optional[Marker], batch: List[dict], now: datetime, keep_created: bool = False) -> Marker:
     """keep_created holds the created_at watermark, for a batch sent while later batches of the
     same window are still to go: late points in them must still count as new if one fails."""

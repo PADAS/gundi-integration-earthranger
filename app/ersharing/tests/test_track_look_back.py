@@ -1,4 +1,4 @@
-"""How far back late track points are looked for, and the hourly re-read by arrival time."""
+"""How far back the hourly re-read looks for late track points, without sending a point twice."""
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -6,7 +6,7 @@ from pydantic import ValidationError
 
 from app.actions.configurations import SyncObservationsConfig
 from app.ersharing.modes import compatibility_overrides, observation_settings
-from app.ersharing.observations import CLOCK_SKEW, Assignment, advance, arrived_since, is_new, note_read, SHORT_OVERLAP
+from app.ersharing.observations import Assignment, advance, is_new, note_read, SHORT_OVERLAP
 from app.ersharing.reporting import DestinationReport
 from app.ersharing.state import OBSERVATIONS_ACTION, Marker, ShareState
 from app.ersharing.sync_observations import _share_subject
@@ -51,28 +51,7 @@ def test_a_look_back_out_of_range_is_refused(hours):
         config(track_look_back_hours=hours)
 
 
-# --- Reading by arrival time ----------------------------------------------------------------
-
-def test_no_arrival_filter_until_every_destination_had_a_full_reread():
-    reread = note_read(advance(None, [point(NOW, NOW)], NOW), NOW, NOW - timedelta(hours=12), full_reread=True)
-    fresh = advance(None, [point(NOW, NOW)], NOW)
-    later = NOW + timedelta(hours=1)
-    assert arrived_since([reread], later - timedelta(hours=12)) == NOW - CLOCK_SKEW
-    assert arrived_since([reread, fresh], later - timedelta(hours=12)) is None
-    assert arrived_since([reread, None], later - timedelta(hours=12)) is None
-    assert arrived_since([], later) is None
-
-
-def test_no_arrival_filter_when_the_read_reaches_further_back_than_the_last_one():
-    reread = note_read(advance(None, [point(NOW, NOW)], NOW), NOW, NOW - timedelta(hours=12), full_reread=True)
-    assert arrived_since([reread], NOW - timedelta(hours=13)) is None  # the look-back was made longer
-
-
-def test_the_earliest_reread_of_all_destinations_is_used():
-    a = note_read(advance(None, [point(NOW, NOW)], NOW), NOW, NOW - timedelta(hours=12), full_reread=True)
-    b = note_read(a, NOW + timedelta(hours=1), NOW - timedelta(hours=11), full_reread=True)
-    assert arrived_since([b, a], NOW) == NOW - CLOCK_SKEW
-
+# --- Late points within the look-back ---------------------------------------------------------
 
 def test_a_point_recorded_days_ago_that_arrives_late_is_new_for_the_hourly_reread():
     marker = note_read(advance(None, [point(NOW, NOW)], NOW), NOW, NOW - timedelta(days=7), full_reread=True)
@@ -113,31 +92,8 @@ async def test_the_hourly_reread_looks_back_as_far_as_set(setting):
     await state.once_per(OBSERVATIONS_ACTION, "d1:details-check:s1", 3600)
     settings = observation_settings(SOURCE_URL, config(track_look_back_hours=72))
     await share(source, dest, state, settings, NOW)
-    # The first full re-read has nothing to narrow on, so it reads the whole window.
-    assert source.calls_to("get_observations") == [("s1", NOW - timedelta(hours=72), None)]
-    # It found nothing, but is noted, so the next one reads only what arrives after it.
-    marker = await state.get_marker(OBSERVATIONS_ACTION, "d1:subject:s1")
-    assert marker.reread == [NOW, NOW - timedelta(hours=72)]
-
-
-@pytest.mark.asyncio
-async def test_the_next_hourly_reread_asks_only_for_points_that_arrived_since_and_shares_them(setting):
-    state, source, dest = setting
-    last_reread = NOW - timedelta(hours=1)
-    await state.set_marker(OBSERVATIONS_ACTION, "d1:subject:s1", Marker(
-        since=NOW, advanced_at=NOW, created_since=NOW,
-        short_reads=[[last_reread, NOW - timedelta(hours=73)], [NOW - timedelta(minutes=5), NOW - timedelta(minutes=10)]],
-        reread=[last_reread, NOW - timedelta(hours=73)]))
-    await state.once_per(OBSERVATIONS_ACTION, "d1:details-check:s1", 3600)
-    late = make_observation("src-1", (NOW - timedelta(days=2)).isoformat(),
-                            created_at=(NOW - timedelta(minutes=30)).isoformat())
-    seen = make_observation("src-1", (NOW - timedelta(days=2, hours=1)).isoformat(),
-                            created_at=(NOW - timedelta(hours=2)).isoformat())
-    source.observations = {"s1": [seen, late]}
-    settings = observation_settings(SOURCE_URL, config(track_look_back_hours=72))
-    await share(source, dest, state, settings, NOW)
-    assert source.calls_to("get_observations") == [("s1", NOW - timedelta(hours=72), last_reread - CLOCK_SKEW)]
-    assert [p["recorded_at"] for _, batch in dest.sharing_posts for p in batch] == [late["recorded_at"]]
+    assert source.calls_to("get_observations") == [("s1", NOW - timedelta(hours=72))]
+    # It found nothing, but is noted, so the resend guard knows what it covered.
     marker = await state.get_marker(OBSERVATIONS_ACTION, "d1:subject:s1")
     assert marker.reread == [NOW, NOW - timedelta(hours=72)]
 
@@ -185,5 +141,24 @@ async def test_growing_the_look_back_sends_only_new_arrivals(setting):
     source.observations = {"s1": [late, shared]}
     settings = observation_settings(SOURCE_URL, config(track_look_back_hours=72))  # was 12
     await share(source, dest, state, settings, NOW)
-    assert source.calls_to("get_observations") == [("s1", NOW - timedelta(hours=72), None)]  # whole window
+    assert source.calls_to("get_observations") == [("s1", NOW - timedelta(hours=72))]
     assert [p["recorded_at"] for _, batch in dest.sharing_posts for p in batch] == [late["recorded_at"]]
+
+
+@pytest.mark.asyncio
+async def test_points_that_join_the_track_late_are_shared(setting):
+    # 11:58 a collar is assigned to the subject from 10:00. Its points, recorded 10:30-11:50
+    # and uploaded long before, only now show in the subject's track.
+    state, source, dest = setting
+    at = lambda h, m=0: datetime(2026, 10, 2, h, m, tzinfo=timezone.utc)
+    await state.set_marker(OBSERVATIONS_ACTION, "d1:subject:s1", Marker(
+        since=at(10), created_since=at(10, 1), advanced_at=at(10, 5),
+        short_reads=[[at(11), at(10) - timedelta(hours=12)], [at(11, 55), at(9, 55)]],
+        reread=[at(11), at(10) - timedelta(hours=12)]))
+    await state.once_per(OBSERVATIONS_ACTION, "d1:details-check:s1", 10 ** 6)
+    times = [at(10, 30) + timedelta(minutes=10 * i) for i in range(9)]
+    source.observations = {"s1": [make_observation("src-1", t.isoformat(),
+                                                   created_at=(t + timedelta(seconds=30)).isoformat()) for t in times]}
+    settings = observation_settings(SOURCE_URL, config())
+    await share(source, dest, state, settings, at(12))  # the first run after the change is the hourly re-read
+    assert [p["recorded_at"] for _, batch in dest.sharing_posts for p in batch] == [t.isoformat() for t in times]
