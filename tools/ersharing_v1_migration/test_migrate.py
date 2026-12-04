@@ -124,8 +124,21 @@ def test_event_switch_reads_values_like_v1():
 def test_subject_switch_reads_values_like_v1():
     assert m.subject_switch({}, "subject_additional") is True
     assert m.subject_switch({"subject_additional": "true"}, "subject_additional") is True
-    assert m.subject_switch({"subject_additional": " No "}, "subject_additional") is False
+    assert m.subject_switch({"subject_additional": "No"}, "subject_additional") is False
     assert m.subject_switch({"subject_additional": 0}, "subject_additional") is False
+    with pytest.raises(m.RouteError, match="can't read"):
+        m.subject_switch({"subject_additional": " no "}, "subject_additional")
+    with pytest.raises(m.RouteError, match="can't read"):
+        m.subject_switch({"subject_additional": None}, "subject_additional")
+
+
+def test_event_text_switch_is_on_in_v2():
+    events = {"id": "e1", "endpoint": f"https://{SRC}/api/v1.0", "owner": OWNER, "token": "src-token",
+              "state": {"dest_endpoint": f"https://{DEST_A}/api/v1.0", "dest_token": "dest-tok", "update_schema": "true"}}
+    v1 = fake_v1({"e1": events}, {}, {})
+    row = route_row("R1", events="yes", tracks="no", event_ids="e1", track_ids="")
+    spec = m.build_route(row, [dest_row("R1", DEST_A)], v1, FakeApi())
+    assert spec.sync_events["compatibility"]["update_schema"] is True
 
 
 def test_subject_switch_v1_cannot_read_is_refused():

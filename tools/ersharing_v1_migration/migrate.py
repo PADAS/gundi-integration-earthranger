@@ -197,8 +197,8 @@ def subject_switch(state: dict, key: str, default: bool = True) -> bool:
         return value
     if isinstance(value, (int, float)) and value in (0, 1):
         return bool(value)
-    if isinstance(value, str) and value.strip().lower() in PYDANTIC_TRUE | PYDANTIC_FALSE:
-        return value.strip().lower() in PYDANTIC_TRUE
+    if isinstance(value, str) and value.lower() in PYDANTIC_TRUE | PYDANTIC_FALSE:
+        return value.lower() in PYDANTIC_TRUE   # lowercased only, not trimmed, like pydantic
     raise RouteError(f"v1 setting {key} is {value!r}, which v1 can't read either")
 
 
