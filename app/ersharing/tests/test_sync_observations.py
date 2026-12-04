@@ -70,7 +70,7 @@ def marker_of(world, d_id, subject_id):
 
 
 def source_error(cls, status_code, subject_id="s1"):
-    def fail(sid, start):
+    def fail(sid, start, created_after=None):
         if sid != subject_id:
             return None
         err = cls("Source site sitea.pamdas.org: no", status_code=status_code)
@@ -167,7 +167,7 @@ async def test_new_subject_backfills_twelve_hours_not_from_start_from(world):
     await run_sync_observations(INTEGRATION, CONFIG)
     assert [p for p in points(world.sites["https://site1.pamdas.org"]) if p[0] == "s2"] == [
         ("s2", "2026-10-01T05:00:00Z")]
-    assert world.source.calls_to("get_observations")[1] == ("s2", NOW - timedelta(hours=12))
+    assert world.source.calls_to("get_observations")[1] == ("s2", NOW - timedelta(hours=12), None)
 
 
 @pytest.mark.asyncio

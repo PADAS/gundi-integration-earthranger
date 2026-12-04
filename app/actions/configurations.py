@@ -640,9 +640,21 @@ class EventsCompatibility(BaseModel):
             }
 
 
+TRACK_LOOK_BACK_HOURS = 12
+MAX_TRACK_LOOK_BACK_HOURS = 24 * 30
+
+
 class ObservationsCompatibility(BaseModel):
     subject_additional: Optional[bool] = Field(None, title="Copy subject and source 'additional' data")
     src_user: Optional[str] = Field(None, title="Sharing user recorded in the lineage")
+    track_look_back_hours: Optional[int] = Field(
+        TRACK_LOOK_BACK_HOURS,
+        ge=1,
+        le=MAX_TRACK_LOOK_BACK_HOURS,
+        title="Look back for late track points (hours)",
+        description="Once an hour, points that reached the source late are shared if they were recorded "
+                    "up to this many hours before the newest shared point.",
+    )
 
 
 class SyncEventsConfig(PullActionConfiguration):

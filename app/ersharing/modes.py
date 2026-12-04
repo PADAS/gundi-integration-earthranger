@@ -1,9 +1,9 @@
 """Effective share settings: simple-mode defaults plus v1 compatibility overrides (spec §6)."""
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import FrozenSet, List, Optional, Tuple, Union
 
-from app.actions.configurations import SyncEventsConfig, SyncObservationsConfig
+from app.actions.configurations import TRACK_LOOK_BACK_HOURS, SyncEventsConfig, SyncObservationsConfig
 from .naming import SourceSystem, derive_source_system
 from .timeutil import parse_dt
 
@@ -17,6 +17,7 @@ _SIMPLE_DEFAULTS = {
     "delete_unmatched_events": True,
     "subject_additional": True,
     "src_user": None,
+    "track_look_back_hours": TRACK_LOOK_BACK_HOURS,
 }
 
 
@@ -44,6 +45,7 @@ class ObservationSettings:
     subject_additional: bool
     src_user: Optional[str]
     start_from: Optional[datetime]
+    look_back: timedelta = timedelta(hours=TRACK_LOOK_BACK_HOURS)
 
 
 def _pick(value, default):
@@ -91,6 +93,7 @@ def observation_settings(source_url: str, config: SyncObservationsConfig) -> Obs
         subject_additional=_pick(c.subject_additional, True),
         src_user=c.src_user,
         start_from=_aware(config.start_from),
+        look_back=timedelta(hours=_pick(c.track_look_back_hours, TRACK_LOOK_BACK_HOURS)),
     )
 
 

@@ -124,6 +124,17 @@ async def test_observations_ask_er_to_leave_out_excluded_points():
     assert await site(client, role="source").get_observations("s1", datetime(2026, 1, 1, tzinfo=timezone.utc)) == [
         {"id": "o1"}]
     assert client._get.await_args.kwargs["params"]["filter"] == "0"
+    assert "created_after" not in client._get.await_args.kwargs["params"]
+
+
+@pytest.mark.asyncio
+async def test_observations_can_ask_only_for_points_that_arrived_after_a_time():
+    client = build_er_client("https://siteb.pamdas.org", AuthenticateConfig(token="t"))
+    client._get = AsyncMock(return_value={"results": [], "next": None})
+    since, arrived = datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 1, 5, 6, tzinfo=timezone.utc)
+    await site(client, role="source").get_observations("s1", since, created_after=arrived)
+    params = client._get.await_args.kwargs["params"]
+    assert params["since"] == since.isoformat() and params["created_after"] == arrived.isoformat()
 
 
 def test_build_er_client_targets_site_api_root():

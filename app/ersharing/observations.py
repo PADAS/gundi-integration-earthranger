@@ -10,7 +10,7 @@ from .timeutil import parse_dt
 MAX_BATCH = 200
 # Re-read this far behind each marker so points that reach the source late
 # (recorded earlier, uploaded later) are still found; is_new() drops repeats.
-OVERLAP = timedelta(hours=12)  # how far before its marker a subject is re-read, once an hour
+OVERLAP = timedelta(hours=12)  # how far before its marker a subject is re-read, once an hour (the default)
 SHORT_OVERLAP = timedelta(minutes=5)  # how far before its marker it is read in the runs in between
 CLOCK_SKEW = timedelta(minutes=2)  # leeway between the site's created_at and the runner's clock
 MAX_SHORT_READS = 24  # short reads remembered between full re-reads; older ones are dropped
@@ -97,8 +97,9 @@ def note_read(marker: Marker, now: datetime, read_from: datetime, full_reread: b
     """Remember a short read's start until the next full re-read, which checks it. A full
     re-read starts the list with its own read, so a point it already saw (posted before
     it ran) isn't counted as missed by the short reads after it."""
-    short_reads = [[now, read_from]] if full_reread else (marker.short_reads + [[now, read_from]])[-MAX_SHORT_READS:]
-    return marker.copy(update={"short_reads": short_reads})
+    if full_reread:
+        return marker.copy(update={"short_reads": [[now, read_from]], "reread": [now, read_from]})
+    return marker.copy(update={"short_reads": (marker.short_reads + [[now, read_from]])[-MAX_SHORT_READS:]})
 
 
 def read_start(markers: List[Optional[Marker]], fallback: datetime, overlap: timedelta = OVERLAP) -> datetime:
@@ -106,6 +107,19 @@ def read_start(markers: List[Optional[Marker]], fallback: datetime, overlap: tim
     if not markers or any(m is None for m in markers):
         starts.append(fallback)
     return min(starts)
+
+
+def arrived_since(markers: List[Optional[Marker]], read_from: datetime) -> Optional[datetime]:
+    """Where a full re-read can start on arrival (created_at) time. The last full re-read of
+    every destination already saw the points that reached the source before it ran, back to
+    where it started reading, so only points that arrived since then are fetched. None, and
+    the whole window is read, when a destination has no full re-read yet or this read reaches
+    further back than its last one (a new destination, or a longer look-back)."""
+    if not markers or any(m is None or not m.reread for m in markers):
+        return None
+    if any(read_from < m.reread[1] for m in markers):
+        return None
+    return min(m.reread[0] for m in markers) - CLOCK_SKEW
 
 
 def advance(marker: Optional[Marker], batch: List[dict], now: datetime, keep_created: bool = False) -> Marker:
@@ -121,7 +135,8 @@ def advance(marker: Optional[Marker], batch: List[dict], now: datetime, keep_cre
     moved = marker is None or recorded != marker.since or created_since != marker.created_since
     return Marker(since=recorded, created_since=created_since,
                   advanced_at=now if moved else marker.advanced_at,
-                  short_reads=marker.short_reads if marker is not None else [])
+                  short_reads=marker.short_reads if marker is not None else [],
+                  reread=marker.reread if marker is not None else [])
 
 
 def build_payload(subject: dict, obs: dict, s: ObservationSettings, source_additional: Dict[str, dict]) -> dict:
