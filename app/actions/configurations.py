@@ -748,6 +748,13 @@ class SyncObservationsConfig(PullActionConfiguration):
                "remove_deleted_subjects", "compatibility", "start_from", "v1_origin"],
     )
 
+    class Config:
+        @staticmethod
+        def schema_extra(schema: dict, model) -> None:
+            # A plain $ref, as for events, so the form shows the look-back's default.
+            compatibility = schema["properties"]["compatibility"]
+            compatibility.update(compatibility.pop("allOf")[0])
+
     @classmethod
     def ui_schema(cls, *args, **kwargs):
         base = super().ui_schema(*args, **kwargs)

@@ -39,6 +39,12 @@ def test_a_longer_look_back_is_a_compatibility_override():
     assert compatibility_overrides(config(track_look_back_hours=48), SOURCE_URL) == ["track_look_back_hours"]
 
 
+def test_the_form_shows_the_default_look_back():
+    schema = SyncObservationsConfig.schema()
+    assert schema["properties"]["compatibility"]["$ref"] == "#/definitions/ObservationsCompatibility"
+    assert schema["definitions"]["ObservationsCompatibility"]["properties"]["track_look_back_hours"]["default"] == 12
+
+
 @pytest.mark.parametrize("hours", [0, -1, 24 * 30 + 1])
 def test_a_look_back_out_of_range_is_refused(hours):
     with pytest.raises(ValidationError):
