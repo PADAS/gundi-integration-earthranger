@@ -15,6 +15,7 @@ from app.services.activity_logger import log_action_activity
 from app.services.errors import IntegrationError
 from .clients import auth_config_of, halts_site, open_site, source_url_of
 from .destinations import resolve_destinations
+from .er_site import ReadCutShort
 from .geo import load_area
 from .gundi_sources import GundiSources
 from .modes import observation_settings
@@ -39,6 +40,8 @@ PROBE_REJECTIONS = 7  # the batch, its two halves and its four quarters
 
 SOURCE_DENIED = "Some subjects' tracks weren't shared because the source site didn't allow reading them."
 SOURCE_FAILED = "Some subjects' tracks weren't shared because the source site couldn't return them."
+LOOK_BACK_TOO_LONG = ("Some subjects' late track points weren't looked for because reading the look-back "
+                      "window took the whole run. A shorter look-back for late track points would fit.")
 REJECTED = "Some track points weren't shared because the destination turned them down."
 NOT_ACCEPTED = "Some track points weren't shared because the destination couldn't take them."
 ALL_REJECTED = "Some track points weren't shared because the destination turned down every point in the batch."
@@ -85,8 +88,10 @@ def gundi_sources_title(added: Dict[str, int]) -> str:
 
 # How often subject and device details are compared with what was last sent to each destination.
 DETAILS_CHECK_EVERY_SECONDS = 24 * 60 * 60
-# A subject is re-read from 12 hours before its marker once an hour, for points that arrive
-# late; in the runs in between only from just before the marker.
+# Once an hour a subject is re-read from the share's look-back (12 hours unless set, up to
+# 30 days) before its marker, for points that arrive late; in the runs in between only from
+# just before the marker. The hour starts once a re-read has been read and sent in full, so
+# one that fails or runs out of time is tried again by the next run.
 FULL_REREAD_EVERY_SECONDS = 60 * 60
 
 
@@ -188,6 +193,7 @@ async def _run(integration, config, state: ShareState):
             prefix = f"site:{site_host(source.url)}#user:{src_user}"
             cursor = await state.get_cursor(OBSERVATIONS_ACTION, SUBJECT_CURSOR)
             last = cursor
+            fresh_run = True  # no subject has used any of this run's time yet
             for subject in subjects:
                 subject_id = str(subject["id"])
                 if cursor is not None and subject_id <= cursor:
@@ -200,7 +206,8 @@ async def _run(integration, config, state: ShareState):
                     continue
                 finished = time.monotonic() <= deadline and await _share_subject(
                     source, sites, reports, freshest, state, share, area, assignments, subject, prefix, now,
-                    deadline, provider_keys, gundi_sources, subjects_title)
+                    deadline, provider_keys, gundi_sources, subjects_title, fresh_run=fresh_run)
+                fresh_run = False
                 if not finished:
                     # Out of time: the next run starts again at this subject; its sent batches
                     # already moved its markers, so nothing is sent twice.
@@ -286,22 +293,37 @@ async def _progress_marker(state: ShareState, destination_id: str, freshest, rep
 
 async def _share_subject(source, sites, reports, freshest, state, share, area, assignments, subject, prefix, now,
                          deadline: float = float("inf"), provider_keys: Optional[Dict[str, str]] = None,
-                         gundi_sources: Optional[GundiSources] = None, subjects_title=None) -> bool:
+                         gundi_sources: Optional[GundiSources] = None, subjects_title=None,
+                         fresh_run: bool = False) -> bool:
     """Share one subject's new points with every destination. False when the run ran out
-    of time part-way, so the caller resumes at this subject next time."""
+    of time part-way, so the caller resumes at this subject next time. fresh_run says this
+    subject is the first the run reads, so a read that runs out of time had the whole run."""
     subject_id = str(subject["id"])
     label = subject.get("name") or subject_id
     markers = {d_id: await state.get_marker(OBSERVATIONS_ACTION, subject_marker_key(d_id, subject_id))
                for d_id in sites}
     backfill_from = now - BACKFILL
-    full_reread = await state.once_per(OBSERVATIONS_ACTION, f"reread:{subject_id}", FULL_REREAD_EVERY_SECONDS)
-    start = read_start(list(markers.values()),
-                       max(parse_dt(share.start_from), backfill_from) if share.start_from else backfill_from,
-                       share.look_back if full_reread else SHORT_OVERLAP)
+    # Where a destination's first share starts.
+    first = max(parse_dt(share.start_from), backfill_from) if share.start_from else backfill_from
+    reread_key = f"reread:{subject_id}"
+    full_reread = await state.is_due(OBSERVATIONS_ACTION, reread_key)
+    start = read_start(list(markers.values()), first, share.look_back if full_reread else SHORT_OVERLAP)
     try:
-        observations = await source.get_observations(subject_id, start)
+        observations = await source.get_observations(subject_id, start, give_up=lambda: time.monotonic() > deadline)
     except IntegrationError as e:
         return _source_failed(e, sites, reports, label)
+    except ReadCutShort:
+        if full_reread and fresh_run:
+            # The whole run wasn't enough for this window, so another run wouldn't be either.
+            # The next one reads from just before the marker and the share moves on.
+            for d_id in sites:
+                reports[d_id].error(LOOK_BACK_TOO_LONG, item=label)
+            await state.once_per(OBSERVATIONS_ACTION, reread_key, FULL_REREAD_EVERY_SECONDS)
+        return False
+    # A destination that joined later starts at its first share, not at the look-back
+    # the other destinations' markers were read from.
+    seen = {d_id: observations if markers[d_id] is not None
+            else [o for o in observations if parse_dt(o["recorded_at"]) >= first] for d_id in sites}
 
     candidates = sorted(
         (o for o in observations
@@ -310,14 +332,15 @@ async def _share_subject(source, sites, reports, freshest, state, share, area, a
          and (area is None or area.contains_point(o["location"]["longitude"], o["location"]["latitude"]))),
         key=lambda o: parse_dt(o["recorded_at"]),
     )
-    to_send = {d_id: [o for o in candidates if is_new(o, markers[d_id], full_reread) and not passed_through(o, site_host(dest.url))]
+    to_send = {d_id: [o for o in candidates
+                      if (markers[d_id] is not None or parse_dt(o["recorded_at"]) >= first)
+                      and is_new(o, markers[d_id], full_reread) and not passed_through(o, site_host(dest.url))]
                for d_id, dest in sites.items()}
     subject_assignments = assignments.get(subject_id, [])
     for d_id, dest in sites.items():
-        _note_left_out(reports[d_id], label, observations, markers[d_id], full_reread, subject_assignments, area,
+        _note_left_out(reports[d_id], label, seen[d_id], markers[d_id], full_reread, subject_assignments, area,
                        site_host(dest.url))
         if markers[d_id] is None and to_send[d_id]:
-            first = max(parse_dt(share.start_from), backfill_from) if share.start_from else backfill_from
             window = f"from {first:%Y-%m-%d %H:%M} UTC"
             if first == backfill_from:
                 window += f" (the last {int(BACKFILL.total_seconds() // 3600)} hours)"
@@ -336,6 +359,7 @@ async def _share_subject(source, sites, reports, freshest, state, share, area, a
 
     fingerprint = f"{prefix}#subject:{subject_id}#rts:{now:%Y%m%d%H%M%S}"
     finished = True
+    reread_done = full_reread  # read and sent in full to every destination
     shared_devices = set()  # devices whose points reached a destination this run
     for d_id, dest in list(sites.items()):
         key = subject_marker_key(d_id, subject_id)
@@ -365,10 +389,11 @@ async def _share_subject(source, sites, reports, freshest, state, share, area, a
             shared_devices.update(str(o["source"]) for o in batch if o.get("source"))
             marker = advance(marker, batch, now, keep_created=True)
             await state.set_marker(OBSERVATIONS_ACTION, key, marker)
-        if complete and (observations or (full_reread and marker is not None)):
+        reread_done = reread_done and complete
+        if complete and (seen[d_id] or (full_reread and marker is not None)):
             # Points that will never be shared (filtered out) still move the marker, so they aren't re-read.
             # A full re-read that found nothing new is noted too, so the resend guard knows what it covered.
-            moved = note_read(advance(marker, observations, now) if observations else marker, now, start, full_reread)
+            moved = note_read(advance(marker, seen[d_id], now) if seen[d_id] else marker, now, start, full_reread)
             if moved != marker:
                 marker = moved
                 await state.set_marker(OBSERVATIONS_ACTION, key, marker)
@@ -387,6 +412,8 @@ async def _share_subject(source, sites, reports, freshest, state, share, area, a
             reports[d_id].marker = marker.since if current is None else max(current, marker.since)
             if d_id not in freshest or marker.advanced_at > freshest[d_id].advanced_at:
                 freshest[d_id] = marker
+    if reread_done:
+        await state.once_per(OBSERVATIONS_ACTION, reread_key, FULL_REREAD_EVERY_SECONDS)
     if gundi_sources is not None:
         # Share bypasses Gundi's routing, so Gundi only lists these devices if told. Devices
         # an earlier run couldn't add are tried again even when this run shared no new points.

@@ -26,6 +26,10 @@ OBSERVATIONS_PAGE_SIZE = 100
 CallHook = Callable[..., Awaitable]
 
 
+class ReadCutShort(Exception):
+    """A paged read was stopped before its last page because the run is out of time."""
+
+
 class AttachmentUnavailable(Exception):
     """The site wouldn't hand over one attachment; other calls are unaffected."""
 
@@ -367,10 +371,13 @@ class ERSite:
     async def get_subject_sources(self, subject_id: str) -> List[dict]:
         return _results(await self._call(lambda: self._client.get_subject_sources(subject_id)))
 
-    async def get_observations(self, subject_id: str, start: datetime) -> List[dict]:
+    async def get_observations(self, subject_id: str, start: datetime,
+                               give_up: Optional[Callable[[], bool]] = None) -> List[dict]:
         # Paged here rather than through erclient, which copies the next page's cursor
         # without decoding it, so a cursor with escaped characters reaches ER encoded twice
         # and is refused as "Invalid cursor". filter=0 leaves out points flagged as excluded.
+        # give_up is asked before each further page; a read it stops raises ReadCutShort,
+        # because part of a window can't be shared without moving the marker past the rest.
         params = {
             "subject_id": subject_id, "since": start.isoformat(), "filter": "0",
             "include_details": "true", "page_size": OBSERVATIONS_PAGE_SIZE, "use_cursor": "true",
@@ -382,6 +389,8 @@ class ERSite:
             cursor = parse_qs(urlparse(data.get("next") or "").query).get("cursor") if isinstance(data, dict) else None
             if not cursor:
                 return out
+            if give_up is not None and give_up():
+                raise ReadCutShort()
             params = {**params, "cursor": cursor[0]}
 
     async def list_feature_groups(self) -> List[dict]:

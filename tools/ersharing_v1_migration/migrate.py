@@ -196,13 +196,19 @@ MAX_LOOK_BACK_HOURS = 24 * 30  # the most v2 accepts
 
 
 def track_look_back(state: dict) -> int:
-    """v1 re-reads tracks this many hours back on every run; v2 does it once an hour."""
-    hours = state.get("look_back_window_hours", V1_LOOK_BACK_HOURS)
-    if isinstance(hours, bool) or not isinstance(hours, int):
-        raise RouteError(f"v1 look_back_window_hours is {hours!r}, not a whole number of hours")
-    if not 1 <= hours <= MAX_LOOK_BACK_HOURS:
+    """v1 re-reads tracks this many hours back on every run; v2 does it once an hour.
+    The value is read the way v1 does: its pydantic State has it as an int, so "48" is 48
+    and 24.5 is 24. Anything int() can't take, null included, makes v1 fail to load the
+    share, so the route is refused. v1 adds its schedule interval to the window, so 0
+    there still looks back a little; it becomes v2's shortest, 1 hour."""
+    raw = state.get("look_back_window_hours", V1_LOOK_BACK_HOURS)
+    try:
+        hours = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        raise RouteError(f"v1 look_back_window_hours is {raw!r}, which v1 can't read either")
+    if hours < 0 or hours > MAX_LOOK_BACK_HOURS:
         raise RouteError(f"v1 looks back {hours} hours for late track points; v2 takes 1 to {MAX_LOOK_BACK_HOURS}")
-    return hours
+    return max(hours, 1)
 
 
 def subject_switch(state: dict, key: str, default: bool = True) -> bool:

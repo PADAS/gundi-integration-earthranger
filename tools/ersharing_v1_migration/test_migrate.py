@@ -154,9 +154,25 @@ def test_track_look_back_is_v1s():
     assert m.track_look_back({}) == 12
     assert m.track_look_back({"look_back_window_hours": 168}) == 168
     assert m.track_look_back({"look_back_window_hours": 720}) == 720
-    for bad in (0, 721, 26000, "24", 24.5, None, True):
-        with pytest.raises(m.RouteError):
+    for bad in (721, 26000, -1, "-1"):
+        with pytest.raises(m.RouteError, match="v2 takes 1 to 720"):
             m.track_look_back({"look_back_window_hours": bad})
+
+
+@pytest.mark.parametrize("stored, hours", [("48", 48), (" 48 ", 48), (24.0, 24), (24.5, 24), (True, 1)])
+def test_track_look_back_is_read_the_way_v1_reads_it(stored, hours):
+    assert m.track_look_back({"look_back_window_hours": stored}) == hours
+
+
+@pytest.mark.parametrize("stored", [None, "", "24.5", "a day", [24], float("inf")])
+def test_a_look_back_v1_cannot_read_is_refused(stored):
+    with pytest.raises(m.RouteError, match="v1 can't read either"):
+        m.track_look_back({"look_back_window_hours": stored})
+
+
+@pytest.mark.parametrize("stored", [0, "0", False, 0.9])
+def test_no_look_back_in_v1_becomes_v2s_shortest(stored):
+    assert m.track_look_back({"look_back_window_hours": stored}) == 1
 
 
 def test_tracks_get_v1s_look_back():

@@ -1,5 +1,6 @@
 """How far back the hourly re-read looks for late track points, without sending a point twice."""
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import ValidationError
@@ -9,8 +10,10 @@ from app.ersharing.modes import compatibility_overrides, observation_settings
 from app.ersharing.observations import Assignment, advance, is_new, note_read, SHORT_OVERLAP
 from app.ersharing.reporting import DestinationReport
 from app.ersharing.state import OBSERVATIONS_ACTION, Marker, ShareState
-from app.ersharing.sync_observations import _share_subject
+from app.ersharing.er_site import ERSite, ReadCutShort
+from app.ersharing.sync_observations import LOOK_BACK_TOO_LONG, _share_subject
 from app.ersharing.tests.fakes import FakeSite, InMemoryStateManager, make_observation
+from app.services.errors import IntegrationBadResponseError
 
 SOURCE_URL = "https://sitea.pamdas.org"
 NOW = datetime(2026, 10, 2, 12, tzinfo=timezone.utc)
@@ -171,3 +174,138 @@ async def test_points_that_join_the_track_late_are_shared(setting):
     settings = observation_settings(SOURCE_URL, config())
     await share(source, dest, state, settings, at(12))  # the first run after the change is the hourly re-read
     assert [p["recorded_at"] for _, batch in dest.sharing_posts for p in batch] == [t.isoformat() for t in times]
+
+
+def test_a_point_the_last_reread_saw_isnt_sent_again_once_that_rereads_entry_is_dropped():
+    # More short reads than are remembered since the last re-read: its own entry is gone,
+    # so the first one left ran after the point arrived and started after it was recorded.
+    reread_at = NOW - timedelta(hours=3)
+    shared = point(NOW - timedelta(days=10), NOW - timedelta(days=10))
+    marker = note_read(advance(None, [shared, point(reread_at, reread_at)], reread_at),
+                       reread_at, reread_at - timedelta(days=30), full_reread=True)
+    for i in range(1, 31):
+        run_at = reread_at + timedelta(minutes=5 * i)
+        marker = note_read(marker, run_at, reread_at - SHORT_OVERLAP, full_reread=False)
+    assert marker.short_reads[0][0] > reread_at
+    assert not is_new(shared, marker, full_reread=True)
+    # A point that arrived after that re-read is still found.
+    late = point(NOW - timedelta(days=10), reread_at + timedelta(minutes=3))
+    assert is_new(late, marker, full_reread=True)
+
+
+# --- A destination added to a running share ---------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_destination_added_later_starts_at_its_first_share_not_the_look_back(setting):
+    state, source, old = setting
+    new = FakeSite("https://sitec.pamdas.org")
+    await state.set_marker(OBSERVATIONS_ACTION, "d1:subject:s1", Marker(
+        since=NOW, advanced_at=NOW, created_since=NOW, reread=[NOW - timedelta(hours=1), NOW - timedelta(days=30)]))
+    days_ago = make_observation("src-1", (NOW - timedelta(days=10)).isoformat(),
+                                created_at=(NOW - timedelta(days=10)).isoformat())
+    recent = make_observation("src-1", (NOW - timedelta(hours=3)).isoformat(),
+                              created_at=(NOW - timedelta(hours=3)).isoformat())
+    source.observations = {"s1": [days_ago, recent]}
+    settings = observation_settings(SOURCE_URL, config(track_look_back_hours=720))
+    reports = {"d1": DestinationReport("B", "Tracks"), "d2": DestinationReport("C", "Tracks")}
+    await _share_subject(source, {"d1": old, "d2": new}, reports, {}, state, settings, None,
+                         ASSIGNMENTS, SUBJECT, "site:sitea.pamdas.org#user:svc", NOW)
+    assert source.calls_to("get_observations") == [("s1", NOW - timedelta(hours=720))]
+    assert [p["recorded_at"] for _, batch in new.sharing_posts for p in batch] == [recent["recorded_at"]]
+    assert old.sharing_posts == []
+
+
+@pytest.mark.asyncio
+async def test_a_destination_added_later_with_nothing_in_its_first_share_gets_no_marker(setting):
+    state, source, old = setting
+    new = FakeSite("https://sitec.pamdas.org")
+    await state.set_marker(OBSERVATIONS_ACTION, "d1:subject:s1", Marker(since=NOW, advanced_at=NOW, created_since=NOW))
+    source.observations = {"s1": [make_observation("src-1", (NOW - timedelta(days=10)).isoformat(),
+                                                   created_at=(NOW - timedelta(days=10)).isoformat())]}
+    settings = observation_settings(SOURCE_URL, config(track_look_back_hours=720))
+    reports = {"d1": DestinationReport("B", "Tracks"), "d2": DestinationReport("C", "Tracks")}
+    await _share_subject(source, {"d1": old, "d2": new}, reports, {}, state, settings, None,
+                         ASSIGNMENTS, SUBJECT, "site:sitea.pamdas.org#user:svc", NOW)
+    assert new.sharing_posts == []
+    assert await state.get_marker(OBSERVATIONS_ACTION, "d2:subject:s1") is None
+
+
+# --- The hourly re-read is tried again until it is done ---------------------------------
+
+def source_failure():
+    error = IntegrationBadResponseError("Source site sitea.pamdas.org: timed out", status_code=504)
+    error.site_role = "source"
+    return error
+
+
+async def with_marker(state):
+    await state.set_marker(OBSERVATIONS_ACTION, "d1:subject:s1", Marker(since=NOW, advanced_at=NOW, created_since=NOW))
+    await state.once_per(OBSERVATIONS_ACTION, "d1:details-check:s1", 3600)
+    return observation_settings(SOURCE_URL, config(track_look_back_hours=72))
+
+
+@pytest.mark.asyncio
+async def test_a_reread_the_source_couldnt_return_is_tried_again_by_the_next_run(setting):
+    state, source, dest = setting
+    settings = await with_marker(state)
+    source.failures["get_observations"] = lambda *args: source_failure() if len(source.calls) == 1 else None
+    with pytest.raises(IntegrationBadResponseError):  # a source that is down stops the run
+        await share(source, dest, state, settings, NOW)
+    await share(source, dest, state, settings, NOW + timedelta(minutes=5))
+    await share(source, dest, state, settings, NOW + timedelta(minutes=10))
+    assert [start for _, start in source.calls_to("get_observations")] == [
+        NOW - timedelta(hours=72), NOW - timedelta(hours=72), NOW - SHORT_OVERLAP]
+
+
+@pytest.mark.asyncio
+async def test_a_reread_the_destination_didnt_take_is_tried_again_by_the_next_run(setting):
+    state, source, dest = setting
+    settings = await with_marker(state)
+    late = make_observation("src-1", (NOW - timedelta(days=2)).isoformat(), created_at=(NOW + timedelta(minutes=1)).isoformat())
+    source.observations = {"s1": [late]}
+    down = IntegrationBadResponseError("Destination site siteb.pamdas.org: down", status_code=503)
+    dest.failures["post_sharing_status"] = down
+    await share(source, dest, state, settings, NOW + timedelta(minutes=2))
+    del dest.failures["post_sharing_status"]
+    await share(source, dest, state, settings, NOW + timedelta(minutes=7))
+    assert [start for _, start in source.calls_to("get_observations")] == [NOW - timedelta(hours=72)] * 2
+    assert [p["recorded_at"] for _, batch in dest.sharing_posts for p in batch] == [late["recorded_at"]]
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_runs_out_of_time_is_picked_up_by_the_next_run(setting):
+    state, source, dest = setting
+    settings = await with_marker(state)
+    source.failures["get_observations"] = ReadCutShort()
+    report = DestinationReport("B", "Tracks")
+    args = (source, {"d1": dest}, {"d1": report}, {}, state, settings, None,
+            ASSIGNMENTS, SUBJECT, "site:sitea.pamdas.org#user:svc", NOW)
+    assert await _share_subject(*args) is False
+    assert not report.errors
+    assert await state.is_due(OBSERVATIONS_ACTION, "reread:s1")
+
+
+@pytest.mark.asyncio
+async def test_a_look_back_too_long_to_read_in_a_whole_run_is_reported_and_left_for_an_hour(setting):
+    state, source, dest = setting
+    settings = await with_marker(state)
+    source.failures["get_observations"] = ReadCutShort()
+    report = DestinationReport("B", "Tracks")
+    args = (source, {"d1": dest}, {"d1": report}, {}, state, settings, None,
+            ASSIGNMENTS, SUBJECT, "site:sitea.pamdas.org#user:svc", NOW)
+    assert await _share_subject(*args, fresh_run=True) is False
+    assert list(report.errors) == [LOOK_BACK_TOO_LONG]
+    # The next run reads from just before the marker, so the share moves on.
+    del source.failures["get_observations"]
+    assert await _share_subject(*args) is True
+    assert source.calls_to("get_observations")[-1] == ("s1", NOW - SHORT_OVERLAP)
+
+
+@pytest.mark.asyncio
+async def test_a_paged_read_stops_between_pages_when_the_run_is_out_of_time():
+    client = MagicMock()
+    client._get = AsyncMock(return_value={"results": [{"id": "o1"}], "next": "https://sitea.pamdas.org/x?cursor=abc"})
+    site = ERSite(client, SOURCE_URL, role="source")
+    with pytest.raises(ReadCutShort):
+        await site.get_observations("s1", NOW, give_up=lambda: True)
+    assert client._get.await_count == 1

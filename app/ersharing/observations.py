@@ -87,12 +87,11 @@ def is_new(obs: dict, marker: Optional[Marker], full_reread: bool = False) -> bo
 def missed_by_short_read(recorded: datetime, created: datetime, marker: Marker) -> bool:
     """True when the first short read after the point was posted started after the point's
     recorded time, so it never saw the point, though it moved created_since past it.
-    A point recorded before the last full re-read's window that reached the source before
-    that re-read ran is never missed: it was shared back then, or it came in too late for
-    the window of the time. So a longer look-back never sends it again."""
+    A point that reached the source before the last full re-read ran is never missed: that
+    re-read saw it, or it was recorded before the window of the time. So a longer look-back
+    never sends it again, nor does a list of short reads that has lost its oldest entries."""
     if marker.reread:
-        reread_at, covered_from = marker.reread
-        if recorded < covered_from and created < reread_at - CLOCK_SKEW:
+        if created < marker.reread[0] - CLOCK_SKEW:
             return False
     elif recorded < marker.since - OVERLAP and (not marker.short_reads or created < marker.short_reads[0][0] - CLOCK_SKEW):
         # A marker from before re-reads were noted: the window was 12 hours. Its oldest
