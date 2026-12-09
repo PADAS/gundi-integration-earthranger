@@ -32,6 +32,14 @@ The ER **base URL** comes from the integration record, not this config.
 | `default_priority` | int | `0` | `0`, `100`, `200` or `300`. |
 | `form_schema` | object (JSON text in the portal) | no fields | The form as EarthRanger's v2 schema (`json` and `ui`). |
 
+## `UpdateEventTypeConfig` — `update_event_type`
+
+| Field | Type | Default | Notes |
+|-------|------|---------|-------|
+| `value` | string | — | The identifier of the event type to update. |
+| `display` | string | — | The name EarthRanger shows. |
+| `form_schema` | object (JSON text in the portal) | no fields | The form as EarthRanger's v2 schema (`json` and `ui`). Replaces the event type's form. |
+
 ## `PullEventsConfig` — `pull_events`
 
 | Field | Type | Default | Notes |

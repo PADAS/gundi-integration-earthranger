@@ -166,10 +166,9 @@ EMPTY_EVENT_FORM = {
 }
 
 
-class CreateEventTypeConfig(GenericActionConfiguration, ExecutableActionMixin):
-    """Adds an event type to the EarthRanger site, unless it already has one with
-    that value. Other integrations that send events here run it to set up the
-    event type their events arrive as."""
+class _EventTypeFormConfig(GenericActionConfiguration, ExecutableActionMixin):
+    """What Create Event Type and Update Event Type share: the event type's value, its display name and its
+    form, pasted as text in the portal."""
 
     value: str = Field(
         ...,
@@ -185,37 +184,11 @@ class CreateEventTypeConfig(GenericActionConfiguration, ExecutableActionMixin):
         example="OlmoEarth Detection",
         description="The name EarthRanger shows for the event type.",
     )
-    category: str = Field(
-        ...,
-        min_length=1,
-        title="Event category",
-        description="The existing EarthRanger event category to create the event type in.",
-    )
-    geometry_type: EventGeometryType = Field(
-        EventGeometryType.POINT,
-        title="Geometry",
-        description="Whether events of this type are located by a point or by a polygon.",
-    )
-    icon: Optional[str] = Field(
-        None,
-        title="Icon",
-        example="generic_rep",
-        description="The name of an EarthRanger event type icon. EarthRanger picks its default when empty.",
-    )
-    default_priority: int = Field(
-        0,
-        title="Default priority",
-        description="0 (gray), 100 (green), 200 (amber) or 300 (red).",
-    )
     # Named form_schema because pydantic models already have a schema() method.
     form_schema: Dict[str, Any] = Field(
         default_factory=lambda: json.loads(json.dumps(EMPTY_EVENT_FORM)),
         title="Form",
         description='The event type\'s form as EarthRanger\'s v2 schema: a JSON object with "json" and "ui". Leave empty for an event type with no fields.',
-    )
-
-    ui_global_options: GlobalUISchemaOptions = GlobalUISchemaOptions(
-        order=["value", "display", "category", "geometry_type", "icon", "default_priority", "form_schema"],
     )
 
     class Config:
@@ -242,6 +215,44 @@ class CreateEventTypeConfig(GenericActionConfiguration, ExecutableActionMixin):
             raise ValueError('The form needs a "json" object and a "ui" object')
         return value
 
+    @classmethod
+    def ui_schema(cls, *args, **kwargs):
+        base = super().ui_schema(*args, **kwargs)
+        base.setdefault("form_schema", {})["ui:widget"] = "textarea"
+        return base
+
+
+class CreateEventTypeConfig(_EventTypeFormConfig):
+    """Adds an event type to the EarthRanger site, unless it already has one with
+    that value. Other integrations that send events here run it to set up the
+    event type their events arrive as."""
+
+    category: str = Field(
+        ...,
+        min_length=1,
+        title="Event category",
+        description="The existing EarthRanger event category to create the event type in.",
+    )
+    geometry_type: EventGeometryType = Field(
+        EventGeometryType.POINT,
+        title="Geometry",
+        description="Whether events of this type are located by a point or by a polygon.",
+    )
+    icon: Optional[str] = Field(
+        None,
+        title="Icon",
+        example="generic_rep",
+        description="The name of an EarthRanger event type icon. EarthRanger picks its default when empty.",
+    )
+    default_priority: int = Field(
+        0,
+        title="Default priority",
+        description="0 (gray), 100 (green), 200 (amber) or 300 (red).",
+    )
+    ui_global_options: GlobalUISchemaOptions = GlobalUISchemaOptions(
+        order=["value", "display", "category", "geometry_type", "icon", "default_priority", "form_schema"],
+    )
+
     @validator("default_priority")
     def _known_priority(cls, value):
         if value not in (0, 100, 200, 300):
@@ -252,8 +263,16 @@ class CreateEventTypeConfig(GenericActionConfiguration, ExecutableActionMixin):
     def ui_schema(cls, *args, **kwargs):
         base = super().ui_schema(*args, **kwargs)
         base.setdefault("category", {})["gundi:reference"] = _reference("list_event_categories")
-        base.setdefault("form_schema", {})["ui:widget"] = "textarea"
         return base
+
+
+class UpdateEventTypeConfig(_EventTypeFormConfig):
+    """Replaces the display name and the form of an event type the EarthRanger site already has. Other
+    integrations that send events here run it when the definition of their event type changes."""
+
+    ui_global_options: GlobalUISchemaOptions = GlobalUISchemaOptions(
+        order=["value", "display", "form_schema"],
+    )
 
 
 class PullObservationsConfig(PullActionConfiguration):
