@@ -24,7 +24,7 @@ from app.services.state import IntegrationStateManager
 from .core import ReferenceDataResponse, ReferenceOption, action_title
 from .er_schema import er_site_root, fetch_prerendered_event_schema, parse_er_event_schema
 from .configurations import AuthenticateConfig, EventFilterDateField, PullObservationsConfig, PullEventsConfig, \
-    ERAuthenticationType, ShowPermissionsConfig, CreateEventTypeConfig, ListEventTypesQuery, ListEventTypeFieldsQuery, \
+    ERAuthenticationType, ShowPermissionsConfig, CreateEventTypeConfig, UpdateEventTypeConfig, ListEventTypesQuery, ListEventTypeFieldsQuery, \
     ListEventFieldValuesQuery, ListEventCategoriesQuery, ListSubjectTypesQuery, ListShareEventTypesQuery, \
     ListSubjectGroupsQuery, ListFeatureGroupsQuery, PreviewEventsShareQuery, PreviewSubjectsShareQuery, \
     SyncEventsConfig, SyncObservationsConfig
@@ -2041,6 +2041,63 @@ async def action_create_event_type(integration: Integration, action_config: Crea
         "geometry_type": action_config.geometry_type.value,
         # As asked for: EarthRanger's answer to the create holds only a link to the type.
         "is_active": True,
+    }
+
+
+
+@action_title("Update Event Type")
+@activity_logger()
+async def action_update_event_type(integration: Integration, action_config: UpdateEventTypeConfig):
+    """Replace the display name and the form of an event type the site already has.
+
+    Run from the portal, or by another integration whose definition of the event
+    type it sends here has changed (through Gundi's action execute endpoint, with
+    the definition as config overrides). Whatever was edited in the form on the
+    site is replaced. The category, the geometry, the icon, the default priority
+    and whether the type is active are left as they are. Nothing is created: a
+    site without the event type is reported as such.
+    """
+    value = action_config.value
+    async with _translating_er_client(integration) as earth_ranger:
+        try:
+            # With include_inactive, as in create_event_type: an inactive type is
+            # still the type to update.
+            existing = await earth_ranger._get(
+                f"activity/eventtypes/{value}",
+                base_url=earth_ranger._api_root(VERSION_2_0),
+                params={"include_inactive": True},
+            )
+        except ERClientNotFound:
+            existing = None
+        if not existing:
+            classic = _as_list(await earth_ranger.get_event_types(include_inactive=True))
+            found = next((et for et in classic if isinstance(et, dict) and et.get("value") == value), None)
+            if found:
+                # The v2 API can't address a classic (v1) event type, and its form
+                # is in another format.
+                return {
+                    "status": "classic_event_type",
+                    "event_type": value,
+                    "category": _category_slug(found),
+                    "geometry_type": found.get("geometry_type"),
+                    "is_active": found.get("is_active"),
+                }
+            return {"status": "not_found", "event_type": value}
+        await earth_ranger.patch_event_type(
+            {
+                "value": value,
+                "display": action_config.display,
+                # The v2 API takes the form as a JSON document in a string.
+                "schema": json.dumps(action_config.form_schema, indent=4),
+            },
+            version=VERSION_2_0,
+        )
+    return {
+        "status": "updated",
+        "event_type": value,
+        "category": _category_slug(existing),
+        "geometry_type": existing.get("geometry_type"),
+        "is_active": existing.get("is_active"),
     }
 
 

@@ -20,6 +20,7 @@ EarthRanger site  →  pull action  →  transform to Gundi schema  →  Gundi A
 | `pull_observations` | Pulls tracking observations for the configured ER subject groups and sends them to Gundi as observations. |
 | `show_permissions` | Diagnostic. Lists the event categories and subject groups the configured account can access (handy for finding the UUIDs the pull actions need). |
 | `create_event_type` | Adds an event type to the site unless it already has one with that value. Run from the portal, or by another integration that sends events here. |
+| `update_event_type` | Replaces the display name and the form of an event type the site already has. Run from the portal, or by another integration whose definition of its event type has changed. |
 
 Both pull actions track their own watermark after a successful run, so each scheduled pull only fetches what is new
 since the last one. The `start_datetime` / `force_run_since_start` config fields control the first run and one-off
