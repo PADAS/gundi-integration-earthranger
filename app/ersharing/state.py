@@ -21,6 +21,8 @@ class Marker(BaseModel):
     created_since: Optional[datetime] = None  # observations: high-water mark of created_at
     # observations: (run time, read start) of each short read since the last full re-read
     short_reads: List[List[datetime]] = Field(default_factory=list)
+    # observations: (run time, read start) of the last full re-read
+    reread: List[datetime] = Field(default_factory=list)
 
 
 class NoteRecord(BaseModel):

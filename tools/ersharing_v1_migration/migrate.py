@@ -191,6 +191,26 @@ PYDANTIC_TRUE = {"1", "on", "t", "true", "y", "yes"}
 PYDANTIC_FALSE = {"0", "off", "f", "false", "n", "no"}
 
 
+V1_LOOK_BACK_HOURS = 12  # v1's default, the same as v2's
+MAX_LOOK_BACK_HOURS = 24 * 30  # the most v2 accepts
+
+
+def track_look_back(state: dict) -> int:
+    """v1 re-reads tracks this many hours back on every run; v2 does it once an hour.
+    The value is read the way v1 does: its pydantic State has it as an int, so "48" is 48
+    and 24.5 is 24. Anything int() can't take, null included, makes v1 fail to load the
+    share, so the route is refused. v1 adds its schedule interval to the window, so 0
+    there still looks back a little; it becomes v2's shortest, 1 hour."""
+    raw = state.get("look_back_window_hours", V1_LOOK_BACK_HOURS)
+    try:
+        hours = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        raise RouteError(f"v1 look_back_window_hours is {raw!r}, which v1 can't read either")
+    if hours < 0 or hours > MAX_LOOK_BACK_HOURS:
+        raise RouteError(f"v1 looks back {hours} hours for late track points; v2 takes 1 to {MAX_LOOK_BACK_HOURS}")
+    return max(hours, 1)
+
+
 def subject_switch(state: dict, key: str, default: bool = True) -> bool:
     """Read an er2er subject sharing switch the way v1 does: its pydantic State parses the
     value, so "true"/"yes"/1 are on and "false"/"no"/0 are off. Anything else makes v1 fail
@@ -383,6 +403,7 @@ def build_route(plan_route: list, plan_dests: List[list], v1: V1, api: Api) -> R
             "compatibility": {
                 "subject_additional": subject_switch(st, "subject_additional"),
                 "src_user": st.get("src_user") or None,
+                "track_look_back_hours": track_look_back(st),
             },
         }
         if sync_observations is not None and sync_observations != settings:
@@ -575,6 +596,18 @@ def saved_sync_settings(integration: dict) -> Dict[str, dict]:
 _NOT_COMPARED = ("run_on_schedule", "start_from", "v1_origin")
 
 
+def _comparable(action: str, settings: dict) -> dict:
+    """Settings as compared with v1. For tracks, a missing or empty look-back is the
+    12-hour default: routes written before the setting existed don't hold it."""
+    out = {k: v for k, v in settings.items() if k not in _NOT_COMPARED}
+    if action == SYNC_OBSERVATIONS:
+        compatibility = dict(out.get("compatibility") or {})
+        if compatibility.get("track_look_back_hours") is None:
+            compatibility["track_look_back_hours"] = V1_LOOK_BACK_HOURS
+        out["compatibility"] = compatibility
+    return out
+
+
 def check_source_settings(spec: RouteSpec, src: dict) -> None:
     """A source made by an earlier run must hold the sync settings v1 has now."""
     saved = saved_sync_settings(src)
@@ -584,8 +617,7 @@ def check_source_settings(spec: RouteSpec, src: dict) -> None:
             raise RouteError(f"v2 integration {src['id']} has {action} settings, but v1 no longer shares that data")
         if want is not None and have is None:
             raise RouteError(f"v2 integration {src['id']} has no {action} settings")
-        if want is not None and ({k: v for k, v in have.items() if k not in _NOT_COMPARED}
-                                 != {k: v for k, v in want.items() if k not in _NOT_COMPARED}):
+        if want is not None and _comparable(action, have) != _comparable(action, want):
             raise RouteError(f"v2 integration {src['id']} has {action} settings that differ from v1 now")
 
 

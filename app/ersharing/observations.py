@@ -10,7 +10,7 @@ from .timeutil import parse_dt
 MAX_BATCH = 200
 # Re-read this far behind each marker so points that reach the source late
 # (recorded earlier, uploaded later) are still found; is_new() drops repeats.
-OVERLAP = timedelta(hours=12)  # how far before its marker a subject is re-read, once an hour
+OVERLAP = timedelta(hours=12)  # how far before its marker a subject is re-read, once an hour (the default)
 SHORT_OVERLAP = timedelta(minutes=5)  # how far before its marker it is read in the runs in between
 CLOCK_SKEW = timedelta(minutes=2)  # leeway between the site's created_at and the runner's clock
 MAX_SHORT_READS = 24  # short reads remembered between full re-reads; older ones are dropped
@@ -86,7 +86,18 @@ def is_new(obs: dict, marker: Optional[Marker], full_reread: bool = False) -> bo
 
 def missed_by_short_read(recorded: datetime, created: datetime, marker: Marker) -> bool:
     """True when the first short read after the point was posted started after the point's
-    recorded time, so it never saw the point, though it moved created_since past it."""
+    recorded time, so it never saw the point, though it moved created_since past it.
+    A point that reached the source before the last full re-read ran is never missed: that
+    re-read saw it, or it was recorded before the window of the time. So a longer look-back
+    never sends it again, nor does a list of short reads that has lost its oldest entries."""
+    if marker.reread:
+        if created < marker.reread[0] - CLOCK_SKEW:
+            return False
+    elif recorded < marker.since - OVERLAP and (not marker.short_reads or created < marker.short_reads[0][0] - CLOCK_SKEW):
+        # A marker from before re-reads were noted: the window was 12 hours. Its oldest
+        # remembered read stands in for the last re-read, so a point that arrived after it
+        # is still checked against the short reads below.
+        return False
     for run_at, read_from in marker.short_reads:
         if run_at > created + CLOCK_SKEW:
             return recorded < read_from
@@ -97,8 +108,9 @@ def note_read(marker: Marker, now: datetime, read_from: datetime, full_reread: b
     """Remember a short read's start until the next full re-read, which checks it. A full
     re-read starts the list with its own read, so a point it already saw (posted before
     it ran) isn't counted as missed by the short reads after it."""
-    short_reads = [[now, read_from]] if full_reread else (marker.short_reads + [[now, read_from]])[-MAX_SHORT_READS:]
-    return marker.copy(update={"short_reads": short_reads})
+    if full_reread:
+        return marker.copy(update={"short_reads": [[now, read_from]], "reread": [now, read_from]})
+    return marker.copy(update={"short_reads": (marker.short_reads + [[now, read_from]])[-MAX_SHORT_READS:]})
 
 
 def read_start(markers: List[Optional[Marker]], fallback: datetime, overlap: timedelta = OVERLAP) -> datetime:
@@ -121,7 +133,8 @@ def advance(marker: Optional[Marker], batch: List[dict], now: datetime, keep_cre
     moved = marker is None or recorded != marker.since or created_since != marker.created_since
     return Marker(since=recorded, created_since=created_since,
                   advanced_at=now if moved else marker.advanced_at,
-                  short_reads=marker.short_reads if marker is not None else [])
+                  short_reads=marker.short_reads if marker is not None else [],
+                  reread=marker.reread if marker is not None else [])
 
 
 def build_payload(subject: dict, obs: dict, s: ObservationSettings, source_additional: Dict[str, dict]) -> dict:
