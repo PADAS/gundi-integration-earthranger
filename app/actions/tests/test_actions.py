@@ -3329,3 +3329,9 @@ async def test_device_lookup_stops_the_other_reads_when_one_fails():
     # and nothing is left running.
     assert len(started) < 3
     assert asyncio.all_tasks() - before - {asyncio.current_task()} == set()
+
+
+def test_type_description_defaults_to_the_portal_text():
+    from app import settings
+
+    assert settings.INTEGRATION_TYPE_DESCRIPTION == "Share positions, events and attachments between EarthRanger sites and partners."
