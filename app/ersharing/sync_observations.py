@@ -36,6 +36,9 @@ SUBJECT_ID_CHUNK = 25
 BUDGET_FRACTION = 0.8
 # A read that started with at least this share of the run's time left had a whole run to itself.
 WHOLE_RUN_SHARE = 0.75
+# A read cut short at the deadline sends what it read within this share of the time left
+# between the deadline and the end of the run.
+PARTIAL_SEND_SHARE = 0.5
 LEASE_MARGIN_SECONDS = 30
 SUBJECT_CURSOR = "subject-cursor"
 PROBE_REJECTIONS = 7  # the batch, its two halves and its four quarters
@@ -325,8 +328,14 @@ async def _share_subject(source, sites, reports, freshest, state, share, area, a
         return finished
     except ReadCutShort as cut:
         budget = settings.MAX_ACTION_EXECUTION_TIME * BUDGET_FRACTION
-        if not fresh_run or deadline - read_began < budget * WHOLE_RUN_SHARE:
+        cut_key = f"cut-short:{subject_id}"
+        # A subject cut short as the first of an earlier run has had its run already.
+        retried = fresh_run and await state.get_value(OBSERVATIONS_ACTION, cut_key) is not None
+        if not fresh_run or (deadline - read_began < budget * WHOLE_RUN_SHARE and not retried):
+            if fresh_run:
+                await state.set_value(OBSERVATIONS_ACTION, cut_key, "1")
             return False  # the next run starts at this subject with the whole run for it
+        await state.delete_marker(OBSERVATIONS_ACTION, cut_key)
         if full_reread and any(m is not None for m in markers.values()):
             # The whole run wasn't enough for this window, so another run wouldn't be either.
             # The next one reads from just before the marker and the share moves on.
@@ -338,6 +347,7 @@ async def _share_subject(source, sites, reports, freshest, state, share, area, a
         # up to the last moment read in full, and the next run carries on from there.
         observations = read_in_full(cut.observations)
         partial = True
+        deadline += settings.MAX_ACTION_EXECUTION_TIME * (1 - BUDGET_FRACTION) * PARTIAL_SEND_SHARE
     # A destination that joined later starts at its first share, not at the look-back
     # the other destinations' markers were read from.
     seen = {d_id: observations if markers[d_id] is not None
@@ -411,7 +421,14 @@ async def _share_subject(source, sites, reports, freshest, state, share, area, a
             shared_devices.update(str(o["source"]) for o in batch if o.get("source"))
             marker = advance(marker, batch, now, keep_created=True)
             await state.set_marker(OBSERVATIONS_ACTION, key, marker)
-        if complete and (seen[d_id] or (full_reread and marker is not None)):
+        if complete and partial and seen[d_id]:
+            # Part of a window: the marker moves past what was read, but created_since holds and
+            # the read isn't noted, so a late point in the unread part still counts as new.
+            moved = advance(marker, seen[d_id], now, keep_created=True)
+            if moved != marker:
+                marker = moved
+                await state.set_marker(OBSERVATIONS_ACTION, key, marker)
+        elif complete and (seen[d_id] or (full_reread and marker is not None)):
             # Points that will never be shared (filtered out) still move the marker, so they aren't re-read.
             # A full re-read that found nothing new is noted too, so the resend guard knows what it covered.
             moved = note_read(advance(marker, seen[d_id], now) if seen[d_id] else marker, read_at, read_from[d_id],

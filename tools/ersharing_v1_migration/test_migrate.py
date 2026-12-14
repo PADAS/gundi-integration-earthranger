@@ -337,8 +337,9 @@ def test_a_source_saved_before_the_look_back_setting_matches_the_12_hour_default
     m.check_source_settings(spec, saved_source(compatibility={"subject_additional": True}))
     m.check_source_settings(spec, saved_source(compatibility={"subject_additional": True, "track_look_back_hours": None}))
     spec.sync_observations["compatibility"]["track_look_back_hours"] = 48
-    # Saved before the setting existed: the look-back isn't compared, so a re-run can finish it.
-    m.check_source_settings(spec, saved_source(compatibility={"subject_additional": True}))
+    # Saved before the setting existed, with a v1 look-back other than 12: the re-run says what to set.
+    with pytest.raises(m.RouteError, match="set its look-back for late track points to 48 hours"):
+        m.check_source_settings(spec, saved_source(compatibility={"subject_additional": True}))
     with pytest.raises(m.RouteError, match="differ from v1"):
         m.check_source_settings(spec, saved_source(compatibility={"subject_additional": True, "track_look_back_hours": None}))
     with pytest.raises(m.RouteError, match="differ from v1"):

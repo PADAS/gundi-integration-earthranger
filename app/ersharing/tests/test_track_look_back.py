@@ -192,22 +192,20 @@ def test_the_last_rereads_entry_stays_when_short_reads_pile_up():
     assert is_new(late, marker, full_reread=True)
 
 
-def test_a_point_a_merged_short_read_saw_isnt_sent_again():
-    # Re-reads keep running out of time, so short reads pile up and the oldest are merged.
-    # A point the first short read sent must not count as missed by a later one.
+def test_a_late_point_posted_between_piled_up_short_reads_is_still_found():
+    # Re-reads keep running out of time, so short reads pile up and the oldest are dropped.
     reread_at = NOW - timedelta(days=1)
     marker = note_read(advance(None, [point(reread_at, reread_at)], reread_at),
                        reread_at, reread_at - timedelta(days=30), full_reread=True)
-    sent = point(reread_at + timedelta(minutes=3), reread_at + timedelta(minutes=3))
     for i in range(1, 12 * 20):
         run_at = reread_at + timedelta(minutes=5 * i)
         read_from = marker.since - SHORT_OVERLAP
-        new = [sent] if i == 1 else [point(run_at - timedelta(minutes=1), run_at - timedelta(minutes=1))]
+        new = [point(run_at - timedelta(minutes=1), run_at - timedelta(minutes=1))]
         marker = note_read(advance(marker, new, run_at), run_at, read_from, full_reread=False)
     assert len(marker.short_reads) == 24
-    assert not is_new(sent, marker, full_reread=True)
-    # A late point posted after the first short read and recorded before it read from is missed.
-    late = point(reread_at - timedelta(hours=1), reread_at + timedelta(minutes=7))
+    assert marker.short_reads[0][0] == reread_at
+    # Recorded at 10:05 and posted at 10:20, between two reads that both missed it.
+    late = point(reread_at + timedelta(minutes=5), reread_at + timedelta(minutes=20))
     assert is_new(late, marker, full_reread=True)
 
 
@@ -373,7 +371,9 @@ async def test_a_short_read_too_long_for_a_run_shares_what_was_read_and_carries_
     marker = await state.get_marker(OBSERVATIONS_ACTION, "d1:subject:s1")
     assert marker.since == times[0]
     assert await _share_subject(*args, fresh_run=True) is True
-    assert [p["recorded_at"] for _, batch in dest.sharing_posts for p in batch] == [p["recorded_at"] for p in points]
+    # created_since was held, so the overlap sends the first point again; the destination drops it.
+    sent = [p["recorded_at"] for _, batch in dest.sharing_posts for p in batch]
+    assert sent == [points[0]["recorded_at"]] + [p["recorded_at"] for p in points]
 
 
 @pytest.mark.asyncio
@@ -410,3 +410,37 @@ async def test_a_destination_added_later_is_noted_from_its_first_share(setting):
                          ASSIGNMENTS, SUBJECT, "site:sitea.pamdas.org#user:svc", NOW)
     assert (await state.get_marker(OBSERVATIONS_ACTION, "d1:subject:s1")).reread[1] == NOW - timedelta(hours=720)
     assert (await state.get_marker(OBSERVATIONS_ACTION, "d2:subject:s1")).reread[1] == NOW - timedelta(hours=12)
+
+
+@pytest.mark.asyncio
+async def test_a_reread_cut_short_again_as_the_first_of_a_run_is_reported(setting):
+    import app.ersharing.sync_observations as so
+    state, source, dest = setting
+    settings = await with_marker(state)
+    source.failures["get_observations"] = ReadCutShort()
+    report = DestinationReport("B", "Tracks")
+    args = (source, {"d1": dest}, {"d1": report}, {}, state, settings, None,
+            ASSIGNMENTS, SUBJECT, "site:sitea.pamdas.org#user:svc", NOW, so.time.monotonic() + 10)
+    assert await _share_subject(*args, fresh_run=True) is False  # setup took most of this run
+    assert not report.errors
+    assert await _share_subject(*args, fresh_run=True) is False  # and of the next one too
+    assert list(report.errors) == [LOOK_BACK_TOO_LONG]
+    assert not await state.is_due(OBSERVATIONS_ACTION, "reread:s1")
+
+
+@pytest.mark.asyncio
+async def test_a_read_cut_short_at_the_deadline_still_sends_what_it_read(setting):
+    import app.ersharing.sync_observations as so
+    state, source, dest = setting
+    await state.set_marker(OBSERVATIONS_ACTION, "d1:subject:s1", Marker(since=NOW, advanced_at=NOW, created_since=NOW))
+    await state.once_per(OBSERVATIONS_ACTION, "reread:s1", 3600)
+    await state.once_per(OBSERVATIONS_ACTION, "d1:details-check:s1", 3600)
+    await state.set_value(OBSERVATIONS_ACTION, "cut-short:s1", "1")  # already retried as a run's first subject
+    times = [NOW + timedelta(minutes=m) for m in (1, 2, 3)]
+    points = [make_observation("src-1", t.isoformat(), created_at=t.isoformat()) for t in times]
+    source.failures["get_observations"] = ReadCutShort(points)
+    args = (source, {"d1": dest}, {"d1": DestinationReport("B", "Tracks")}, {}, state,
+            observation_settings(SOURCE_URL, config()), None, ASSIGNMENTS, SUBJECT,
+            "site:sitea.pamdas.org#user:svc", NOW + timedelta(minutes=10), so.time.monotonic() - 1)
+    assert await _share_subject(*args, fresh_run=True) is False
+    assert [p["recorded_at"] for _, batch in dest.sharing_posts for p in batch] == [p["recorded_at"] for p in points[:2]]

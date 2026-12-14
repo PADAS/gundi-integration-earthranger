@@ -13,7 +13,7 @@ MAX_BATCH = 200
 OVERLAP = timedelta(hours=12)  # how far before its marker a subject is re-read, once an hour (the default)
 SHORT_OVERLAP = timedelta(minutes=5)  # how far before its marker it is read in the runs in between
 CLOCK_SKEW = timedelta(minutes=2)  # leeway between the site's created_at and the runner's clock
-MAX_SHORT_READS = 24  # short reads remembered between full re-reads; the oldest are merged
+MAX_SHORT_READS = 24  # short reads remembered between full re-reads; older ones are dropped
 
 
 def has_valid_location(obs: dict) -> bool:
@@ -89,7 +89,7 @@ def missed_by_short_read(recorded: datetime, created: datetime, marker: Marker) 
     recorded time, so it never saw the point, though it moved created_since past it.
     A point that reached the source before the last full re-read ran is never missed: that
     re-read saw it, or it was recorded before the window of the time. So a longer look-back
-    never sends it again, nor does a list of short reads whose oldest entries were merged."""
+    never sends it again."""
     if marker.reread:
         if created < marker.reread[0] - CLOCK_SKEW:
             return False
@@ -114,11 +114,10 @@ def note_read(marker: Marker, now: datetime, read_from: datetime, full_reread: b
     # The last re-read's own entry stays first, so the points it saw are never counted as missed.
     keep = 1 if marker.reread and reads[0] == list(marker.reread) else 0
     while len(reads) > MAX_SHORT_READS:
-        # The two oldest short reads become one: the later read's time with the earlier read's
-        # start. A point posted before the later read is judged by the earlier start, so a
-        # point the earlier read saw is never counted as missed and sent again.
-        (_, first_from), (second_at, _) = reads[keep], reads[keep + 1]
-        reads = reads[:keep] + [[second_at, first_from]] + reads[keep + 2:]
+        # The two oldest short reads become one, the later read's. A point posted between them
+        # is judged by the later read's start, so none is lost; one the earlier read already
+        # sent may be sent again, which the destination drops as a duplicate.
+        reads = reads[:keep] + reads[keep + 1:]
     return marker.copy(update={"short_reads": reads})
 
 
