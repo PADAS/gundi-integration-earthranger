@@ -27,7 +27,12 @@ CallHook = Callable[..., Awaitable]
 
 
 class ReadCutShort(Exception):
-    """A paged read was stopped before its last page because the run is out of time."""
+    """A paged read was stopped before its last page because the run is out of time.
+    observations holds the pages read so far, oldest recorded first."""
+
+    def __init__(self, observations: Optional[List[dict]] = None):
+        super().__init__()
+        self.observations = observations or []
 
 
 class AttachmentUnavailable(Exception):
@@ -376,8 +381,9 @@ class ERSite:
         # Paged here rather than through erclient, which copies the next page's cursor
         # without decoding it, so a cursor with escaped characters reaches ER encoded twice
         # and is refused as "Invalid cursor". filter=0 leaves out points flagged as excluded.
-        # give_up is asked before each further page; a read it stops raises ReadCutShort,
-        # because part of a window can't be shared without moving the marker past the rest.
+        # give_up is asked before each further page; a read it stops raises ReadCutShort with
+        # the pages read so far. Pages come oldest recorded first (ObservationsCursorPagination
+        # orders by recorded_at), so what was read is the start of the window.
         params = {
             "subject_id": subject_id, "since": start.isoformat(), "filter": "0",
             "include_details": "true", "page_size": OBSERVATIONS_PAGE_SIZE, "use_cursor": "true",
@@ -390,7 +396,7 @@ class ERSite:
             if not cursor:
                 return out
             if give_up is not None and give_up():
-                raise ReadCutShort()
+                raise ReadCutShort(out)
             params = {**params, "cursor": cursor[0]}
 
     async def list_feature_groups(self) -> List[dict]:

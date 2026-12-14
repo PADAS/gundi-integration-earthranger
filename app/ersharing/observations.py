@@ -13,7 +13,7 @@ MAX_BATCH = 200
 OVERLAP = timedelta(hours=12)  # how far before its marker a subject is re-read, once an hour (the default)
 SHORT_OVERLAP = timedelta(minutes=5)  # how far before its marker it is read in the runs in between
 CLOCK_SKEW = timedelta(minutes=2)  # leeway between the site's created_at and the runner's clock
-MAX_SHORT_READS = 24  # short reads remembered between full re-reads; older ones are dropped
+MAX_SHORT_READS = 24  # short reads remembered between full re-reads; the oldest are merged
 
 
 def has_valid_location(obs: dict) -> bool:
@@ -89,7 +89,7 @@ def missed_by_short_read(recorded: datetime, created: datetime, marker: Marker) 
     recorded time, so it never saw the point, though it moved created_since past it.
     A point that reached the source before the last full re-read ran is never missed: that
     re-read saw it, or it was recorded before the window of the time. So a longer look-back
-    never sends it again, nor does a list of short reads that has lost its oldest entries."""
+    never sends it again, nor does a list of short reads whose oldest entries were merged."""
     if marker.reread:
         if created < marker.reread[0] - CLOCK_SKEW:
             return False
@@ -110,7 +110,16 @@ def note_read(marker: Marker, now: datetime, read_from: datetime, full_reread: b
     it ran) isn't counted as missed by the short reads after it."""
     if full_reread:
         return marker.copy(update={"short_reads": [[now, read_from]], "reread": [now, read_from]})
-    return marker.copy(update={"short_reads": (marker.short_reads + [[now, read_from]])[-MAX_SHORT_READS:]})
+    reads = marker.short_reads + [[now, read_from]]
+    # The last re-read's own entry stays first, so the points it saw are never counted as missed.
+    keep = 1 if marker.reread and reads[0] == list(marker.reread) else 0
+    while len(reads) > MAX_SHORT_READS:
+        # The two oldest short reads become one: the later read's time with the earlier read's
+        # start. A point posted before the later read is judged by the earlier start, so a
+        # point the earlier read saw is never counted as missed and sent again.
+        (_, first_from), (second_at, _) = reads[keep], reads[keep + 1]
+        reads = reads[:keep] + [[second_at, first_from]] + reads[keep + 2:]
+    return marker.copy(update={"short_reads": reads})
 
 
 def read_start(markers: List[Optional[Marker]], fallback: datetime, overlap: timedelta = OVERLAP) -> datetime:
@@ -118,6 +127,15 @@ def read_start(markers: List[Optional[Marker]], fallback: datetime, overlap: tim
     if not markers or any(m is None for m in markers):
         starts.append(fallback)
     return min(starts)
+
+
+def read_in_full(points: List[dict]) -> List[dict]:
+    """The start of a read cut short, oldest recorded first, without the points recorded at its
+    last moment: more recorded then may be on the next page, so the marker stops before it."""
+    if not points:
+        return []
+    last = parse_dt(points[-1]["recorded_at"])
+    return [o for o in points if parse_dt(o["recorded_at"]) < last]
 
 
 def advance(marker: Optional[Marker], batch: List[dict], now: datetime, keep_created: bool = False) -> Marker:
