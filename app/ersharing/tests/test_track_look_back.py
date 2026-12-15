@@ -444,3 +444,101 @@ async def test_a_read_cut_short_at_the_deadline_still_sends_what_it_read(setting
             "site:sitea.pamdas.org#user:svc", NOW + timedelta(minutes=10), so.time.monotonic() - 1)
     assert await _share_subject(*args, fresh_run=True) is False
     assert [p["recorded_at"] for _, batch in dest.sharing_posts for p in batch] == [p["recorded_at"] for p in points[:2]]
+
+
+# --- Review round 4 -------------------------------------------------------------------------
+
+def track(start, count, step=timedelta(minutes=1)):
+    return [make_observation("src-1", (start + i * step).isoformat(), created_at=(start + i * step).isoformat())
+            for i in range(count)]
+
+
+@pytest.mark.asyncio
+async def test_a_first_share_stopped_part_way_doesnt_send_the_look_back_next_run(setting, monkeypatch):
+    import app.ersharing.sync_observations as so
+    state, source, dest = setting
+    await state.once_per(OBSERVATIONS_ACTION, "d1:details-check:s1", 3600)
+    settings = observation_settings(SOURCE_URL, config(track_look_back_hours=720))
+    old = track(NOW - timedelta(days=20), 5, timedelta(days=1))  # before the 12-hour first share
+    recent = track(NOW - timedelta(hours=6), 300)  # two batches
+    source.observations = {"s1": old + recent}
+    deadline = so.time.monotonic() + 600
+    real = so.time.monotonic
+    def out_of_time(*args):  # the run's time runs out once the first batch is sent
+        monkeypatch.setattr(so.time, "monotonic", lambda: deadline + 1)
+    dest.failures["post_sharing_status"] = out_of_time
+    args = (source, {"d1": dest}, {"d1": DestinationReport("B", "Tracks")}, {}, state, settings, None,
+            ASSIGNMENTS, SUBJECT, "site:sitea.pamdas.org#user:svc", NOW, deadline)
+    assert await _share_subject(*args) is False
+    first_batch = [p["recorded_at"] for _, batch in dest.sharing_posts for p in batch]
+    assert len(first_batch) == 200
+    monkeypatch.setattr(so.time, "monotonic", real)
+    del dest.failures["post_sharing_status"]
+    args = args[:-1] + (so.time.monotonic() + 600,)
+    assert await _share_subject(*args) is True
+    sent = [p["recorded_at"] for _, batch in dest.sharing_posts for p in batch]
+    assert sent == [p["recorded_at"] for p in recent]  # nothing before the first share, nothing twice
+
+
+@pytest.mark.asyncio
+async def test_a_late_point_in_the_unread_part_of_a_partial_read_stays_new(setting):
+    state, source, ahead = setting
+    lagging = FakeSite("https://sitec.pamdas.org")
+    await state.set_marker(OBSERVATIONS_ACTION, "d1:subject:s1", Marker(since=NOW, advanced_at=NOW, created_since=NOW))
+    lag = NOW - timedelta(hours=1)
+    await state.set_marker(OBSERVATIONS_ACTION, "d2:subject:s1", Marker(since=lag, advanced_at=lag, created_since=lag))
+    for key in ("reread:s1", "d1:details-check:s1", "d2:details-check:s1"):
+        await state.once_per(OBSERVATIONS_ACTION, key, 3600)
+    await state.set_value(OBSERVATIONS_ACTION, "cut-short:s1", "1")
+    read = track(lag - timedelta(minutes=4), 20)
+    for o in read:  # posted after D1's created_since
+        o["created_at"] = (NOW + timedelta(minutes=5)).isoformat()
+    source.failures["get_observations"] = ReadCutShort(read)
+    reports = {"d1": DestinationReport("B", "Tracks"), "d2": DestinationReport("C", "Tracks")}
+    await _share_subject(source, {"d1": ahead, "d2": lagging}, reports, {}, state,
+                         observation_settings(SOURCE_URL, config()), None, ASSIGNMENTS, SUBJECT,
+                         "site:sitea.pamdas.org#user:svc", NOW + timedelta(minutes=10), fresh_run=True)
+    d1 = await state.get_marker(OBSERVATIONS_ACTION, "d1:subject:s1")
+    # Recorded after the part read and before D1's marker, posted before the newest point read.
+    late = point(NOW - timedelta(minutes=30), NOW + timedelta(minutes=2))
+    assert is_new(late, d1, full_reread=True)
+
+
+def test_a_short_read_that_started_earlier_for_a_lagging_destination_loses_no_point():
+    at = datetime(2026, 10, 2, 10, tzinfo=timezone.utc)
+    marker = note_read(advance(None, [point(at, at)], at), at, at - timedelta(hours=12), full_reread=True)
+    late = point(at - timedelta(minutes=10), at + timedelta(minutes=2))  # 09:50, posted 10:02
+    marker = note_read(advance(marker, [point(at + timedelta(minutes=4), at + timedelta(minutes=4))], at),
+                       at + timedelta(minutes=5), at - timedelta(minutes=5), full_reread=False)
+    marker = note_read(marker, at + timedelta(minutes=10), at - timedelta(hours=1, minutes=5), full_reread=False)
+    for i in range(3, 25):  # one read more than is remembered, so the 10:05 read is the first to go
+        marker = note_read(marker, at + timedelta(minutes=5 * i), marker.since - SHORT_OVERLAP, full_reread=False)
+    assert len(marker.short_reads) == 24
+    assert is_new(late, marker, full_reread=True)
+
+
+@pytest.mark.asyncio
+async def test_the_retry_flag_is_cleared_once_the_first_subject_reads_in_full(setting):
+    state, source, dest = setting
+    settings = await with_marker(state)
+    await state.set_value(OBSERVATIONS_ACTION, "cut-short:s1", "1")
+    args = (source, {"d1": dest}, {"d1": DestinationReport("B", "Tracks")}, {}, state, settings, None,
+            ASSIGNMENTS, SUBJECT, "site:sitea.pamdas.org#user:svc", NOW)
+    assert await _share_subject(*args, fresh_run=True) is True
+    assert await state.get_value(OBSERVATIONS_ACTION, "cut-short:s1") is None
+
+
+@pytest.mark.asyncio
+async def test_a_partial_read_that_gets_nowhere_is_reported_and_passed(setting):
+    from app.ersharing.sync_observations import READ_TOO_LONG
+    state, source, dest = setting
+    await state.set_marker(OBSERVATIONS_ACTION, "d1:subject:s1", Marker(since=NOW, advanced_at=NOW, created_since=NOW))
+    for key in ("reread:s1", "d1:details-check:s1"):
+        await state.once_per(OBSERVATIONS_ACTION, key, 3600)
+    await state.set_value(OBSERVATIONS_ACTION, "cut-short:s1", "1")
+    source.failures["get_observations"] = ReadCutShort(track(NOW - timedelta(minutes=4), 3))  # all before the marker
+    report = DestinationReport("B", "Tracks")
+    args = (source, {"d1": dest}, {"d1": report}, {}, state, observation_settings(SOURCE_URL, config()), None,
+            ASSIGNMENTS, SUBJECT, "site:sitea.pamdas.org#user:svc", NOW + timedelta(minutes=10))
+    assert await _share_subject(*args, fresh_run=True) is True
+    assert list(report.errors) == [READ_TOO_LONG]

@@ -13,7 +13,7 @@ MAX_BATCH = 200
 OVERLAP = timedelta(hours=12)  # how far before its marker a subject is re-read, once an hour (the default)
 SHORT_OVERLAP = timedelta(minutes=5)  # how far before its marker it is read in the runs in between
 CLOCK_SKEW = timedelta(minutes=2)  # leeway between the site's created_at and the runner's clock
-MAX_SHORT_READS = 24  # short reads remembered between full re-reads; older ones are dropped
+MAX_SHORT_READS = 24  # short reads remembered between full re-reads; older ones are merged
 
 
 def has_valid_location(obs: dict) -> bool:
@@ -111,13 +111,13 @@ def note_read(marker: Marker, now: datetime, read_from: datetime, full_reread: b
     if full_reread:
         return marker.copy(update={"short_reads": [[now, read_from]], "reread": [now, read_from]})
     reads = marker.short_reads + [[now, read_from]]
-    # The last re-read's own entry stays first, so the points it saw are never counted as missed.
-    keep = 1 if marker.reread and reads[0] == list(marker.reread) else 0
     while len(reads) > MAX_SHORT_READS:
-        # The two oldest short reads become one, the later read's. A point posted between them
-        # is judged by the later read's start, so none is lost; one the earlier read already
-        # sent may be sent again, which the destination drops as a duplicate.
-        reads = reads[:keep] + reads[keep + 1:]
+        # The first entry stays: the last re-read's, or on an older marker the read standing in
+        # for it. The next two become one with the later time and the later start, so a point
+        # posted between them may be sent again, which the destination drops, but none is lost,
+        # even when a lagging destination moved a read's start back.
+        (_, first_from), (second_at, second_from) = reads[1], reads[2]
+        reads = reads[:1] + [[second_at, max(first_from, second_from)]] + reads[3:]
     return marker.copy(update={"short_reads": reads})
 
 
