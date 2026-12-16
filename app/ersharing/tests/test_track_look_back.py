@@ -542,3 +542,29 @@ async def test_a_partial_read_that_gets_nowhere_is_reported_and_passed(setting):
             ASSIGNMENTS, SUBJECT, "site:sitea.pamdas.org#user:svc", NOW + timedelta(minutes=10))
     assert await _share_subject(*args, fresh_run=True) is True
     assert list(report.errors) == [READ_TOO_LONG]
+
+
+# --- Review round 5 -------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_first_share_cut_short_inside_one_moment_still_sends_the_rest_of_it(setting):
+    state, source, dest = setting
+    await state.once_per(OBSERVATIONS_ACTION, "d1:details-check:s1", 3600)
+    await state.set_value(OBSERVATIONS_ACTION, "cut-short:s1", "1")  # already retried as a run's first subject
+    moment = NOW - timedelta(hours=1)
+    read = [make_observation("src-1", moment.isoformat(), created_at=(NOW - timedelta(hours=1, minutes=m)).isoformat())
+            for m in (2, 1, 0)]  # the page read: all recorded at one moment, the newest posted at 11:00
+    unread = make_observation("src-1", moment.isoformat(), created_at=(NOW - timedelta(hours=1, minutes=1, seconds=1)).isoformat())
+    source.observations = {"s1": read + [unread]}
+    source.failures["get_observations"] = lambda *args: ReadCutShort(read) if len(source.calls) == 1 else None
+    args = (source, {"d1": dest}, {"d1": DestinationReport("B", "Tracks")}, {}, state,
+            observation_settings(SOURCE_URL, config()), None, ASSIGNMENTS, SUBJECT,
+            "site:sitea.pamdas.org#user:svc", NOW)
+    await _share_subject(*args, fresh_run=True)
+    assert len(dest.sharing_posts) == 1
+    marker = await state.get_marker(OBSERVATIONS_ACTION, "d1:subject:s1")
+    assert marker.since < moment
+    # The next run reads the rest of that moment: the point posted earlier than the ones sent still goes.
+    await _share_subject(*args[:-1], NOW + timedelta(minutes=5), fresh_run=True)
+    sent = [p for _, batch in dest.sharing_posts[1:] for p in batch]
+    assert len(sent) == 4

@@ -137,6 +137,14 @@ def read_in_full(points: List[dict]) -> List[dict]:
     return [o for o in points if parse_dt(o["recorded_at"]) < last]
 
 
+def hold_before(marker: Marker, moment: Optional[datetime], before: Optional[Marker]) -> Marker:
+    """A marker moved up to a moment only part of which was read stops just before it, so the
+    points recorded then that weren't read yet are still new by their recorded time."""
+    if moment is None or marker.since != moment or (before is not None and before.since >= moment):
+        return marker
+    return marker.copy(update={"since": moment - timedelta(microseconds=1)})
+
+
 def advance(marker: Optional[Marker], batch: List[dict], now: datetime, keep_created: bool = False) -> Marker:
     """keep_created holds the created_at watermark, for a batch sent while later batches of the
     same window are still to go: late points in them must still count as new if one fails."""

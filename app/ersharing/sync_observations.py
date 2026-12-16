@@ -22,7 +22,7 @@ from .modes import observation_settings
 from .naming import site_host
 from .observations import (
     add_lineage, advance, build_payload, has_valid_location, in_assignment, is_new, note_read,
-    parse_assignments, passed_through, point_batches, read_in_full, read_start, SHORT_OVERLAP,
+    parse_assignments, passed_through, point_batches, hold_before, read_in_full, read_start, SHORT_OVERLAP,
 )
 from .reporting import DestinationReport, is_stalled, log_overlap, log_skipped_destinations, names, publish_report, say
 from .state import OBSERVATIONS_ACTION, Marker, ShareState
@@ -321,6 +321,7 @@ async def _share_subject(source, sites, reports, freshest, state, share, area, a
     read_began = time.monotonic()
     read_at = now if run_began is None else now + timedelta(seconds=max(0.0, read_began - run_began))
     partial = False
+    split_at = None  # the moment a read cut short stopped inside, when that is all it read
     try:
         observations = await source.get_observations(subject_id, start, give_up=lambda: time.monotonic() > deadline)
     except IntegrationError as e:
@@ -354,7 +355,12 @@ async def _share_subject(source, sites, reports, freshest, state, share, area, a
         # A short read or first share too long for one run: the points read so far are shared,
         # up to the last moment read in full, and the next run carries on from there.
         # Points at the last moment read are held back unless they are all that was read.
-        observations = read_in_full(cut.observations) or cut.observations
+        observations = read_in_full(cut.observations)
+        if not observations and cut.observations:
+            # Only one moment was read, and more recorded then may be on the next page: it is
+            # shared, but the marker stops just before it so the rest of it still counts as new.
+            observations = cut.observations
+            split_at = parse_dt(observations[-1]["recorded_at"])
         partial = True
         deadline += settings.MAX_ACTION_EXECUTION_TIME * (1 - BUDGET_FRACTION) * PARTIAL_SEND_SHARE
     # A destination that joined later starts at its first share, not at the look-back
@@ -431,7 +437,8 @@ async def _share_subject(source, sites, reports, freshest, state, share, area, a
             shared_devices.update(str(o["source"]) for o in batch if o.get("source"))
             # A first share sets created_since from the start: every point of a later batch is
             # recorded after this one, so none is held back by it.
-            marker = advance(marker, batch, now, keep_created=markers[d_id] is not None)
+            marker = hold_before(advance(marker, batch, now, keep_created=markers[d_id] is not None),
+                                 split_at, markers[d_id])
             if markers[d_id] is None and not marker.reread:
                 # Noted as a re-read from the first-share start, so a run that stops part-way
                 # doesn't make the next re-read send the look-back before the first share.
@@ -441,7 +448,7 @@ async def _share_subject(source, sites, reports, freshest, state, share, area, a
         if complete and partial and seen[d_id]:
             # Part of a window: the marker moves past what was read, but created_since holds and
             # the read isn't noted, so a late point in the unread part still counts as new.
-            moved = advance(marker, seen[d_id], now, keep_created=True)
+            moved = hold_before(advance(marker, seen[d_id], now, keep_created=True), split_at, markers[d_id])
             if markers[d_id] is None and not moved.reread:
                 moved = moved.copy(update={"short_reads": [[read_at, read_from[d_id]]],
                                            "reread": [read_at, read_from[d_id]]})
