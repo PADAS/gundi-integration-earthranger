@@ -659,9 +659,21 @@ class EventsCompatibility(BaseModel):
             }
 
 
+TRACK_LOOK_BACK_HOURS = 12
+MAX_TRACK_LOOK_BACK_HOURS = 24 * 30
+
+
 class ObservationsCompatibility(BaseModel):
     subject_additional: Optional[bool] = Field(None, title="Copy subject and source 'additional' data")
     src_user: Optional[str] = Field(None, title="Sharing user recorded in the lineage")
+    track_look_back_hours: Optional[int] = Field(
+        TRACK_LOOK_BACK_HOURS,
+        ge=1,
+        le=MAX_TRACK_LOOK_BACK_HOURS,
+        title="Look back for late track points (hours)",
+        description="Once an hour, points that reached the source late are shared if they were recorded "
+                    "up to this many hours before the newest shared point.",
+    )
 
 
 class SyncEventsConfig(PullActionConfiguration):
@@ -754,6 +766,13 @@ class SyncObservationsConfig(PullActionConfiguration):
         order=["run_on_schedule", "subject_groups", "destination_subject_group", "area_feature_groups",
                "remove_deleted_subjects", "compatibility", "start_from", "v1_origin"],
     )
+
+    class Config:
+        @staticmethod
+        def schema_extra(schema: dict, model) -> None:
+            # A plain $ref, as for events, so the form shows the look-back's default.
+            compatibility = schema["properties"]["compatibility"]
+            compatibility.update(compatibility.pop("allOf")[0])
 
     @classmethod
     def ui_schema(cls, *args, **kwargs):
