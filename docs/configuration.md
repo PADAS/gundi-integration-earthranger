@@ -40,6 +40,27 @@ The ER **base URL** comes from the integration record, not this config.
 | `display` | string | — | The name EarthRanger shows. |
 | `form_schema` | object (JSON text in the portal) | no fields | The form as EarthRanger's v2 schema (`json` and `ui`). Replaces the event type's form. |
 
+## `ShowEventTypeConfig` — `show_event_type`
+
+| Field | Type | Default | Notes |
+|-------|------|---------|-------|
+| `value` | string | — | The identifier of the event type to read. |
+
+## `CreateEventCategoryConfig` — `create_event_category`
+
+| Field | Type | Default | Notes |
+|-------|------|---------|-------|
+| `value` | string | — | The category's identifier: lowercase letters, digits and underscores. |
+| `display` | string | — | The name EarthRanger shows, up to 100 characters. |
+
+## `AddChoiceOptionsConfig` — `add_choice_options`
+
+| Field | Type | Default | Notes |
+|-------|------|---------|-------|
+| `field` | string | — | The choice list's name, as the event form's field refers to it. |
+| `options` | list (JSON text in the portal) | — | The options the list should offer: `value`, `display` and an optional `ordernum` each. |
+| `dry_run` | bool | `false` | Report what would be added without changing the site. |
+
 ## `PullEventsConfig` — `pull_events`
 
 | Field | Type | Default | Notes |

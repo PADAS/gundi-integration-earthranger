@@ -21,6 +21,9 @@ EarthRanger site  →  pull action  →  transform to Gundi schema  →  Gundi A
 | `show_permissions` | Diagnostic. Lists the event categories and subject groups the configured account can access (handy for finding the UUIDs the pull actions need). |
 | `create_event_type` | Adds an event type to the site unless it already has one with that value. Run from the portal, or by another integration that sends events here. |
 | `update_event_type` | Replaces the display name and the form of an event type the site already has. Run from the portal, or by another integration whose definition of its event type has changed. |
+| `show_event_type` | Reads one event type from the site, with its form. Run from the portal, or by another integration before it updates the event type. |
+| `create_event_category` | Adds an event category to the site unless it already has one with that value. Run from the portal, or by another integration whose event types go in a category of their own. |
+| `add_choice_options` | Adds the options an event form's choice list is missing; changes and removes none. Run from the portal, or by another integration for the choice lists of its event types. |
 
 Both pull actions track their own watermark after a successful run, so each scheduled pull only fetches what is new
 since the last one. The `start_datetime` / `force_run_since_start` config fields control the first run and one-off

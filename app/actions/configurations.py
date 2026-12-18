@@ -275,6 +275,111 @@ class UpdateEventTypeConfig(_EventTypeFormConfig):
     )
 
 
+class ShowEventTypeConfig(GenericActionConfiguration, ExecutableActionMixin):
+    """Reads one event type from the EarthRanger site, with its form. Other integrations run it before
+    Update Event Type, to keep what was edited on the site."""
+
+    value: str = Field(
+        ...,
+        title="Value",
+        regex=r"^[a-z0-9_]+$",
+        example="olmoearth_detection",
+        description="The event type's identifier in EarthRanger: lowercase letters, digits and underscores.",
+    )
+
+
+class CreateEventCategoryConfig(GenericActionConfiguration, ExecutableActionMixin):
+    """Adds an event category to the EarthRanger site, unless it already has one with that value. Other
+    integrations run it before Create Event Type when their event types go in a category of their own."""
+
+    value: str = Field(
+        ...,
+        title="Value",
+        regex=r"^[a-z0-9_]+$",
+        example="olmoearth",
+        description="The category's identifier in EarthRanger: lowercase letters, digits and underscores.",
+    )
+    display: str = Field(
+        ...,
+        min_length=1,
+        max_length=100,
+        title="Display name",
+        example="OlmoEarth",
+        description="The name EarthRanger shows for the category.",
+    )
+    ui_global_options: GlobalUISchemaOptions = GlobalUISchemaOptions(order=["value", "display"])
+
+
+class ChoiceOption(BaseModel):
+    value: str = Field(..., min_length=1)
+    display: str = Field(..., min_length=1)
+    ordernum: Optional[int] = None
+
+
+class AddChoiceOptionsConfig(GenericActionConfiguration, ExecutableActionMixin):
+    """Adds the options an event form's choice list is missing. Options the site already has are left as
+    they are, and none is removed. Other integrations run it for each choice-list field of an event type
+    they create."""
+
+    field: str = Field(
+        ...,
+        title="Choice list",
+        regex=r"^[A-Za-z0-9_\-]+$",
+        example="species",
+        description="The name of the choice list in EarthRanger, as the event form's field refers to it.",
+    )
+    options: List[ChoiceOption] = Field(
+        ...,
+        title="Options",
+        description='The options the list should offer, as a JSON list: [{"value": "lion", "display": "Lion"}]. '
+                    'An optional "ordernum" sets an option\'s position.',
+    )
+    dry_run: bool = Field(
+        False,
+        title="Preview only",
+        description="Report what would be added without changing the site.",
+    )
+    ui_global_options: GlobalUISchemaOptions = GlobalUISchemaOptions(order=["field", "options", "dry_run"])
+
+    class Config:
+        @staticmethod
+        def schema_extra(schema: dict):
+            # Pasted as text, like an event type's form: the portal's editor for a
+            # list of objects is one row of inputs per option.
+            schema["properties"]["options"] = {
+                key: schema["properties"]["options"][key] for key in ("title", "description")
+            }
+            schema["properties"]["options"]["type"] = "string"
+            schema.get("definitions", {}).pop("ChoiceOption", None)
+
+    @validator("options", pre=True)
+    def _options_from_text(cls, value):
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError as exc:
+                raise ValueError("The options must be a JSON list") from exc
+        if not isinstance(value, list):
+            raise ValueError("The options must be a JSON list")
+        return value
+
+    @validator("options")
+    def _each_value_once(cls, value):
+        if not value:
+            raise ValueError("Give at least one option")
+        values = [option.value for option in value]
+        repeated = sorted({v for v in values if values.count(v) > 1})
+        if repeated:
+            raise ValueError(f"These option values are given more than once: {', '.join(repeated)}")
+        return value
+
+    @classmethod
+    def ui_schema(cls, *args, **kwargs):
+        base = super().ui_schema(*args, **kwargs)
+        base.setdefault("options", {})["ui:widget"] = "textarea"
+        return base
+
+
 class PullObservationsConfig(PullActionConfiguration):
     """Shares observations with other platforms through Gundi."""
 
