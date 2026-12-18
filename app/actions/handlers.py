@@ -24,7 +24,8 @@ from app.services.state import IntegrationStateManager
 from .core import ReferenceDataResponse, ReferenceOption, action_title
 from .er_schema import er_site_root, fetch_prerendered_event_schema, parse_er_event_schema
 from .configurations import AuthenticateConfig, EventFilterDateField, PullObservationsConfig, PullEventsConfig, \
-    ERAuthenticationType, ShowPermissionsConfig, CreateEventTypeConfig, UpdateEventTypeConfig, ListEventTypesQuery, ListEventTypeFieldsQuery, \
+    ERAuthenticationType, ShowPermissionsConfig, CreateEventTypeConfig, UpdateEventTypeConfig, ShowEventTypeConfig, \
+    CreateEventCategoryConfig, AddChoiceOptionsConfig, ListEventTypesQuery, ListEventTypeFieldsQuery, \
     ListEventFieldValuesQuery, ListEventCategoriesQuery, ListSubjectTypesQuery, ListShareEventTypesQuery, \
     ListSubjectGroupsQuery, ListFeatureGroupsQuery, PreviewEventsShareQuery, PreviewSubjectsShareQuery, \
     SyncEventsConfig, SyncObservationsConfig
@@ -39,6 +40,7 @@ from ..services.errors import (
     IntegrationError,
     IntegrationRateLimitError,
 )
+from ..services.redaction import redact_body
 from ..services.gundi import send_events_to_gundi, send_observations_to_gundi, update_event_in_gundi, send_event_attachments_to_gundi
 from ..services.action_scheduler import crontab_schedule, trigger_action
 
@@ -2099,6 +2101,213 @@ async def action_update_event_type(integration: Integration, action_config: Upda
         "geometry_type": existing.get("geometry_type"),
         "is_active": existing.get("is_active"),
     }
+
+
+def _form_of(event_type: dict) -> Optional[dict]:
+    """A v2 event type's form as an object: EarthRanger gives it as a JSON document in a string, or
+    already parsed. None when it is neither."""
+    form = event_type.get("schema")
+    if isinstance(form, str):
+        try:
+            form = json.loads(form)
+        except ValueError:
+            return None
+    return form if isinstance(form, dict) else None
+
+
+@action_title("Show Event Type")
+@activity_logger()
+async def action_show_event_type(integration: Integration, action_config: ShowEventTypeConfig):
+    """Read one event type from the site, with its form.
+
+    Run from the portal, or by another integration that is about to run
+    update_event_type and wants to keep what was edited on the site (through
+    Gundi's action execute endpoint, with the value as config overrides).
+    Nothing is changed.
+    """
+    value = action_config.value
+    async with _translating_er_client(integration) as earth_ranger:
+        try:
+            # With include_inactive, as in create_event_type: an inactive type is
+            # still there, and still blocks a second one with its value.
+            existing = await earth_ranger._get(
+                f"activity/eventtypes/{value}",
+                base_url=earth_ranger._api_root(VERSION_2_0),
+                params={"include_inactive": True, "include_schema": True},
+            )
+        except ERClientNotFound:
+            existing = None
+        if not existing:
+            classic = _as_list(await earth_ranger.get_event_types(include_inactive=True))
+            found = next((et for et in classic if isinstance(et, dict) and et.get("value") == value), None)
+            if found:
+                # A classic (v1) type's form is in another format, which
+                # update_event_type cannot take back; it is left out.
+                return {
+                    "status": "classic_event_type",
+                    "event_type": value,
+                    "display": found.get("display"),
+                    "category": _category_slug(found),
+                    "geometry_type": found.get("geometry_type"),
+                    "is_active": found.get("is_active"),
+                }
+            return {"status": "not_found", "event_type": value}
+    return {
+        "status": "found",
+        "event_type": value,
+        "display": existing.get("display"),
+        "category": _category_slug(existing),
+        "geometry_type": existing.get("geometry_type"),
+        "is_active": existing.get("is_active"),
+        # None when EarthRanger's answer holds no readable form.
+        "form_schema": _form_of(existing),
+    }
+
+
+@action_title("Create Event Category")
+@activity_logger()
+async def action_create_event_category(integration: Integration, action_config: CreateEventCategoryConfig):
+    """Add an event category to the site unless it has one with that value already.
+
+    Run from the portal, or by another integration whose event types go in a
+    category of their own, before it runs create_event_type (through Gundi's
+    action execute endpoint). An existing category is never changed: the
+    result reports it as found, with its display name and whether it is active.
+    """
+    value = action_config.value
+    async with _translating_er_client(integration) as earth_ranger:
+        # Inactive ones too: EarthRanger refuses a second category with the value.
+        categories = _as_list(await earth_ranger.get_event_categories(include_inactive=True))
+        existing = next((cat for cat in categories if isinstance(cat, dict) and cat.get("value") == value), None)
+        if existing:
+            return {
+                "status": "already_exists",
+                "category": value,
+                "display": existing.get("display"),
+                "is_active": existing.get("is_active"),
+            }
+        await earth_ranger.post_event_category(
+            {"value": value, "display": action_config.display, "is_active": True}
+        )
+    return {"status": "created", "category": value, "display": action_config.display, "is_active": True}
+
+
+# The model EarthRanger files an event form's choice lists under.
+_CHOICE_MODEL = "activity.event"
+_CHOICE_PAGE_SIZE = 200
+# A list longer than this is not read to its end: the action stops instead of
+# adding options it could not check for.
+_CHOICE_PAGES_AT_MOST = 50
+# EarthRanger's verdict on one option, as opposed to a problem with the site or
+# with this integration's access, which the next option would meet as well.
+_OPTION_REFUSAL_STATUSES = frozenset({400, 413, 422})
+# After this many refusals running it is the list EarthRanger will not have,
+# not one option: the rest are not sent.
+_OPTION_REFUSALS_BEFORE_GIVING_UP = 3
+# How much of EarthRanger's answer to a refused option is passed on: enough
+# for a validation message, not a whole error page.
+_OPTION_REFUSAL_TEXT_LIMIT = 500
+
+
+async def _choices_of(earth_ranger, field: str) -> list:
+    """Every option of one choice list, inactive ones included."""
+    choices = []
+    for page in range(1, _CHOICE_PAGES_AT_MOST + 1):
+        try:
+            answer = await earth_ranger._get(
+                "choices",
+                params={"model": _CHOICE_MODEL, "field": field, "page": page, "page_size": _CHOICE_PAGE_SIZE},
+            )
+        except ERClientBadRequest as exc:
+            # EarthRanger checks the list's name against the names it holds, and
+            # answers 400 for one it has never seen: a list with no options yet.
+            if page == 1 and "is not one of the available choices" in (exc.response_body or ""):
+                return []
+            raise
+        if not isinstance(answer, dict):
+            return choices + _as_list(answer)
+        choices.extend(answer.get("results") or [])
+        if not answer.get("next"):
+            return choices
+    raise IntegrationBadResponseError(
+        f"The choice list '{field}' has more than {_CHOICE_PAGES_AT_MOST * _CHOICE_PAGE_SIZE} options; "
+        "nothing was added."
+    )
+
+
+@action_title("Add Choice Options")
+@activity_logger()
+async def action_add_choice_options(integration: Integration, action_config: AddChoiceOptionsConfig):
+    """Add the options an event form's choice list is missing.
+
+    Run from the portal, or by another integration for each choice-list field
+    of an event type it creates (through Gundi's action execute endpoint). An
+    option the site already has is left as it is, whether active or not, and
+    none is removed: `stale` names the site's active options that were not
+    asked for, which may be the site's own.
+
+    An option EarthRanger refuses does not fail the action. It is reported in
+    `refused` with EarthRanger's reason, and the rest are still added, so the
+    caller can say which options are missing and why.
+    """
+    field = action_config.field
+    wanted = action_config.options
+    async with _translating_er_client(integration) as earth_ranger:
+        existing = [choice for choice in await _choices_of(earth_ranger, field) if isinstance(choice, dict)]
+        held = {choice.get("value") for choice in existing}
+        asked_for = {option.value for option in wanted}
+        missing = [option for option in wanted if option.value not in held]
+        result = {
+            "status": "ok",
+            "field": field,
+            "dry_run": action_config.dry_run,
+            "added": [],
+            "already_present": len(wanted) - len(missing),
+            "stale": [
+                choice["value"] for choice in existing
+                if choice.get("value") and choice.get("is_active", True) and choice["value"] not in asked_for
+            ],
+            "refused": [],
+            "not_attempted": 0,
+        }
+        if action_config.dry_run:
+            result["added"] = [option.value for option in missing]
+            return result
+        refused_in_a_row = 0
+        for position, option in enumerate(missing):
+            payload = {
+                "model": _CHOICE_MODEL, "field": field, "value": option.value, "display": option.display,
+                "is_active": True,
+            }
+            if option.ordernum is not None:
+                payload["ordernum"] = option.ordernum
+            try:
+                await earth_ranger._post("choices", payload=payload)
+            except ERClientException as exc:
+                status = getattr(exc, "status_code", None)
+                if status == 409:
+                    # Added by someone else since the list was read.
+                    result["already_present"] += 1
+                    refused_in_a_row = 0
+                    continue
+                if status not in _OPTION_REFUSAL_STATUSES:
+                    raise
+                result["status"] = "refused"
+                result["refused"].append({
+                    "value": option.value,
+                    "status_code": status,
+                    # The option is the caller's own, and the answer is about it;
+                    # masked all the same, as it goes to the activity log.
+                    "error": redact_body(exc.response_body or "")[:_OPTION_REFUSAL_TEXT_LIMIT],
+                })
+                refused_in_a_row += 1
+                if refused_in_a_row == _OPTION_REFUSALS_BEFORE_GIVING_UP:
+                    result["not_attempted"] = len(missing) - position - 1
+                    break
+                continue
+            refused_in_a_row = 0
+            result["added"].append(option.value)
+    return result
 
 
 async def action_list_subject_groups(integration: Integration, action_config: ListSubjectGroupsQuery):

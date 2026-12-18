@@ -53,6 +53,9 @@ nav:
       - show_permissions: actions/show-permissions.md
       - create_event_type: actions/create-event-type.md
       - update_event_type: actions/update-event-type.md
+      - show_event_type: actions/show-event-type.md
+      - create_event_category: actions/create-event-category.md
+      - add_choice_options: actions/add-choice-options.md
       - Reference actions: actions/reference-actions.md
   - Data flow: data-flow.md
   - State & scheduling: state-and-scheduling.md
